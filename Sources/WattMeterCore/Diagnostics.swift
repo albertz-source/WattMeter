@@ -34,16 +34,30 @@ public enum Diagnostics {
 
     public static func disk() -> String {
         let reader = PowerReader()
-        _ = reader.read()                 // 第一次只建立基线
+        _ = reader.read()                 // 第一次建立基线（并首次枚举挂载卷）
         usleep(1_000_000)
         guard let r = reader.read() else { return "读取失败：没有可用数据" }
-        var lines: [String] = ["== 磁盘 I/O 诊断（1 秒窗口） =="]
-        lines.append("磁盘数量: \(r.diskCount.map(String.init) ?? "—")")
-        lines.append("读取: \(r.diskReadText)   写入: \(r.diskWriteText)")
-        lines.append("本次开机累计: 读 \(r.diskReadTotalText)   写 \(r.diskWriteTotalText)")
-        lines.append("启动卷: 可用 \(r.diskFreeText) / 总容量 \(ByteFormat.size(r.diskTotalBytes))"
-                     + (r.diskUsedShare.map { String(format: "   已用 %.0f%%", $0 * 100) } ?? ""))
-        if r.diskReadBytesTotal == nil {
+        var lines: [String] = ["== 存储诊断（物理磁盘 / 挂载卷，1 秒窗口） =="]
+        lines.append("物理磁盘: \(r.physicalDisks.count) 块   读取合计: \(r.diskReadText)   写入合计: \(r.diskWriteText)")
+        for disk in r.physicalDisks {
+            lines.append("  \(disk.bsdName)  \(disk.displayModel)"
+                         + "  \(disk.interconnect ?? "—")  \(disk.isExternal ? "外接" : "内置")"
+                         + "  \(disk.sizeText)"
+                         + "  读 \(disk.readText) / 写 \(disk.writeText)")
+        }
+        lines.append("挂载卷: \(r.storageVolumes.count) 个")
+        for volume in r.storageVolumes {
+            var row = "  \(volume.name)  \(volume.mountPoint)  \(volume.fileSystem)  \(volume.kind.label)"
+            row += "  可用 \(volume.freeText) / \(volume.totalText)"
+            if let share = volume.usedShare { row += String(format: "（已用 %.0f%%）", share * 100) }
+            if volume.isLocal {
+                row += "  读 \(volume.readText) / 写 \(volume.writeText)"
+            } else if let remote = volume.remotePath {
+                row += "  \(remote)"
+            }
+            lines.append(row)
+        }
+        if r.physicalDisks.isEmpty {
             lines.append("提示: 读不到 IOBlockStorageDriver.Statistics，可能被系统限制。")
         }
         return lines.joined(separator: "\n")

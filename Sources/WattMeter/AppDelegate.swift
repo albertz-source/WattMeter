@@ -5,9 +5,12 @@ import WattMeterCore
 import WattMeterUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// 面板宽度；高度用 PanelUIState 里与 snapshot 校准过的实测值。
+    /// 面板宽度；高度由 PanelHostView 实测内容高度后回报（外接盘 / 网络卷、展开 / 收起都会变）。
     /// 屏幕装不下时由 PanelHostView 自动切成可滚动视口（见 applyPanelHeight）。
     private static let panelWidth: CGFloat = 400
+    /// 首次布局前的占位高度（测量完成后立即替换为真实内容高度）
+    private static let panelInitialExpandedHeight: CGFloat = 918
+    private static let panelInitialCollapsedHeight: CGFloat = 613
     /// 主窗口内容高度（wattmeter-snapshot --view main 在 1020 宽度下实测）
     private static let mainWindowContentHeight: CGFloat = 932
     private static let mainWindowWidth: CGFloat = 1020
@@ -250,10 +253,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let fan = reading.fanRPM {
             tip += " · " + L("风扇") + " \(String(format: "%.0f RPM", fan))"
         }
-        if reading.hasDiskActivity {
-            tip += "\n" + L("磁盘") + " " + L("读") + " " + reading.diskReadText
-            tip += " · " + L("写") + " " + reading.diskWriteText
-            tip += " · " + L("可用") + " " + reading.diskFreeText
+        if let boot = reading.bootVolume {
+            tip += "\n" + L("磁盘") + " " + L("读") + " " + boot.readText
+            tip += " · " + L("写") + " " + boot.writeText
+            tip += " · " + L("可用") + " " + boot.freeText + " / " + boot.totalText
+        }
+        for volume in reading.externalVolumes {
+            tip += "\n" + L("外接") + " · " + volume.name + " "
+            tip += volume.capacityText + " (" + volume.usedPercentText + ")"
+            if let device = volume.deviceBSD { tip += " · " + device }
+        }
+        for volume in reading.networkVolumes {
+            tip += "\n" + L("网络") + " · " + volume.name + " "
+            tip += volume.capacityText + " (" + volume.usedPercentText + ")"
+            if let remote = volume.remotePath { tip += " · " + remote }
         }
         if let memory = reading.memoryUsedShare {
             tip += "\n" + L("内存") + " " + reading.memoryUsedPercentText
@@ -446,25 +459,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         let controller = NSHostingController(rootView: root)
 
-        let initial = panelLayout(expanded: PanelUIState.shared.detailsExpanded)
-        panelHost.expanded = PanelUIState.shared.detailsExpanded
-        panelHost.viewportHeight = initial.height
-        panelHost.scrollable = initial.scrollable
-        controller.preferredContentSize = NSSize(width: Self.panelWidth, height: initial.height)
+        let expanded = PanelUIState.shared.detailsExpanded
+        let initial = expanded ? Self.panelInitialExpandedHeight : Self.panelInitialCollapsedHeight
+        panelHost.expanded = expanded
+        panelHost.viewportHeight = initial
+        controller.preferredContentSize = NSSize(width: Self.panelWidth, height: initial)
 
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentSize = NSSize(width: Self.panelWidth, height: initial.height)
+        popover.contentSize = NSSize(width: Self.panelWidth, height: initial)
         popover.contentViewController = controller
         self.popover = popover
 
-        // 「收起 / 展开详细参数」会改变内容高度：面板打开时也要跟着变高 / 变矮
+        // 内容高度变化（收起 / 展开详细参数、外接盘 / 网络卷插拔）→ 弹窗变高 / 变矮
+        panelHost.$contentHeight
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.applyPanelHeight()
+            }
+            .store(in: &cancellables)
+
         PanelUIState.shared.$detailsExpanded
             .receive(on: RunLoop.main)
             .sink { [weak self] expanded in
-                self?.applyPanelHeight(expanded: expanded)
+                self?.panelHost.expanded = expanded
+                self?.applyPanelHeight()
             }
             .store(in: &cancellables)
 
@@ -474,29 +495,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.applyPanelHeight(expanded: PanelUIState.shared.detailsExpanded)
+            self.applyPanelHeight()
         }
     }
 
-    /// 面板最终高度与是否滚动：内容比屏幕可用高度还高时，限制高度并交给 PanelHostView 滚动
-    private func panelLayout(expanded: Bool) -> (height: CGFloat, scrollable: Bool) {
-        let content = expanded ? PanelUIState.expandedContentHeight : PanelUIState.collapsedContentHeight
+    /// 弹窗高度 = 实测内容高度；内容比屏幕可用高度还高时限制高度并交给 PanelHostView 滚动
+    private func applyPanelHeight() {
+        let expanded = PanelUIState.shared.detailsExpanded
+        let fallback = expanded ? Self.panelInitialExpandedHeight : Self.panelInitialCollapsedHeight
+        let content = panelHost.contentHeight > 0 ? panelHost.contentHeight : fallback
         let screenHeight = (statusItem?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
         // 弹窗紧贴菜单栏下方，visibleFrame 已扣掉菜单栏 / Dock，这里再留一点边距
         let maxHeight = max(420, screenHeight - 16)
-        if content <= maxHeight {
-            return (content, false)
-        }
-        return (maxHeight, true)
-    }
+        let scrollable = content > maxHeight
+        let height = min(content, maxHeight)
 
-    /// 按折叠状态调整弹出面板高度
-    private func applyPanelHeight(expanded: Bool) {
-        let layout = panelLayout(expanded: expanded)
-        panelHost.expanded = expanded
-        panelHost.viewportHeight = layout.height
-        panelHost.scrollable = layout.scrollable
-        let size = NSSize(width: Self.panelWidth, height: layout.height)
+        if panelHost.scrollable != scrollable { panelHost.scrollable = scrollable }
+        if abs(panelHost.viewportHeight - height) > 0.25 { panelHost.viewportHeight = height }
+        let size = NSSize(width: Self.panelWidth, height: height)
         popover?.contentViewController?.preferredContentSize = size
         popover?.contentSize = size
     }
@@ -508,7 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popover.performClose(nil)
         } else {
             store.start()
-            applyPanelHeight(expanded: PanelUIState.shared.detailsExpanded)
+            applyPanelHeight()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
             NSApp.activate(ignoringOtherApps: true)

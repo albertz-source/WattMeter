@@ -25,9 +25,9 @@
 | 整机功率 | 菜单栏实时显示——**默认显示电源输入功率**（右键菜单可切换墙插估算 / 整机功耗 / 电池功率）；面板「整机功耗」卡片用大号读数显示 AppleSMC `PSTR` 整机功耗，并带迷你趋势图 |
 | 功率来自电源还是电池 | Sankey 风格流向图（左：电源/电池，中：整机，右：负载）；「外部供电」卡片里还有电源/电池占比条 |
 | 图形化 | 流向图（左侧电源与电池两个端口常驻、中间整机、右侧负载）；堆叠面积图（电源 vs 电池，1/5/15 分钟）；主窗口的整机功率与电池净功率折线图 |
-| 详细参数 | 对齐的「标签 — 数值」明细行：整机功耗（峰值 / 平均 / 累计 / 占比）、电池（净功率、健康度、循环、容量）、外部供电（输入 V × A、墙插估算、损耗）、网络（每种连接一行）、硬件与系统（芯片、分项功耗、内存、SSD SMART、磁盘、温度、风扇、运行时间、macOS）。底部「收起详细参数」可折叠这些行，选择会记住 |
+| 详细参数 | 对齐的「标签 — 数值」明细行：整机功耗（峰值 / 平均 / 累计 / 占比）、电池（净功率、健康度、循环、容量）、外部供电（输入 V × A、墙插估算、损耗）、网络（每种连接一行）、硬件与系统（芯片、内存、SSD SMART、启动盘 / 外接盘 / 网络卷、温度、风扇、运行时间、macOS）。底部「收起详细参数」可折叠这些行，选择会记住 |
 
-另外还显示：适配器 DC 输入（含实测输入电压 / 电流）与额定功率、墙插功率估算、电池电量与剩余时间、**电池健康度（满充容量 / 设计容量）与循环次数**、**磁盘读写速率与启动卷可用空间**、**SSD SMART 累计写入 / 读取量与健康度**、**内存使用率、逐接口网络速率 / 连接速率 / 开机以来流量**、**芯片与机型、macOS 版本、运行时间**、风扇转速、CPU / GPU / SSD / 电池 / 平台温度、屏幕背光功率、USB-C 对外供电、会话累计电量（Wh）。
+另外还显示：适配器 DC 输入（含实测输入电压 / 电流）与额定功率、墙插功率估算、电池电量与剩余时间、**电池健康度（满充容量 / 设计容量）与循环次数**、**存储 —— 每个已挂载卷（内置盘、USB / Thunderbolt 外接盘、SMB / NFS / AFP 网络共享）的可用 / 总量 / 已用百分比、每块物理盘的读写速率，以及内置 SSD 的 SMART 健康度**、**内存使用率、逐接口网络速率 / 连接速率 / 开机以来流量**、**芯片与机型、macOS 版本、运行时间**、风扇转速、CPU / GPU / SSD / 电池 / 平台温度、屏幕背光功率、USB-C 对外供电、会话累计电量（Wh）。
 
 ---
 
@@ -49,6 +49,41 @@
 
 0.7 W 的死区用于避免采样相位差被误显示为电池供电。
 
+### 存储：内置盘、USB 外接盘与网络共享
+
+所有已挂载的卷都会列出 —— 内置启动卷、插入的 **USB / Thunderbolt** 磁盘、**SMB / NFS / AFP / WebDAV**
+网络共享 —— 同时列出每块物理盘：
+
+- **卷**：名称、类型（内置 / 外接 / 网络）、文件系统、可用 / 总量 / 已用百分比；网络共享还会显示远端地址
+  （如 `smb://192.168.100.2/mydata`）。
+- **物理磁盘**：BSD 名、型号、互联方式（`Apple Fabric` / `USB` / `Thunderbolt`）、容量，以及每块盘各自的
+  读写速率（`disk0 · Apple Fabric`、`disk4 · USB`…）。
+- **SSD SMART**（健康度、累计读写、通电小时、上电次数、异常断电、备用块）来自内置 NVMe；USB 硬盘盒与网络共享
+  不提供 SMART，只显示容量与活动。
+- **主窗口 → 存储**卡片列出卷与每块盘的读写；**面板 → 硬件与系统**在存在外接 / 网络卷时显示紧凑的
+  `外接` / `网络` 行。面板高度按内容实测：两块 USB 盘 + 一个 SMB 共享时 931 pt，只有启动卷时 904 pt，
+  收起后 600 pt。
+- `--disk` 会打印每块物理盘与每个挂载卷：
+
+```text
+物理磁盘: 3 块   读取合计: 3.0 MB/s   写入合计: 5.4 MB/s
+  disk0  APPLE SSD AP0256Z  Apple Fabric  内置  251.0 GB  读 3.0 MB/s / 写 5.4 MB/s
+  disk4  RTL9210B-CG  USB  外接  1.02 TB  读 0 B/s / 写 0 B/s
+挂载卷: 4 个
+  Macintosh HD  /  APFS  内置  可用 41.5 GB / 245.1 GB（已用 83%）
+  1T  /Volumes/1T  ExFAT  外接  可用 25.8 GB / 1.02 TB（已用 97%）
+  mydata  /Volumes/mydata  SMB  网络  可用 147.7 GB / 1.08 TB（已用 86%）  smb://192.168.100.2/mydata
+```
+
+卷枚举与 `statfs` 每 2 秒在后台队列刷新一次，网络共享离线时不会卡住 1 Hz 功率采样。APFS 合成容器、快照、
+`autofs` / `devfs`、`/System/Volumes/*` 与挂载的磁盘映像不计入；每块物理盘只计一次。
+
+| 面板（两块 USB 盘 + 一个 SMB 共享） | 面板（只有启动卷） |
+| --- | --- |
+| ![storage](docs/preview-panel-zh.png) | ![internal](docs/preview-panel-internal-zh.png) |
+
+---
+
 ## 2. 数据源
 
 | 数据 | API / 键 | 刷新 | 说明 |
@@ -66,6 +101,7 @@
 | USB-C 对外供电 | AppleSMC `D1..D4 JV×JI`，否则 `PowerOutDetails` | 亚秒级 | 排除充电输入通道 |
 | 组件温度 | AppleSMC `Tp*`（CPU）、`Tg*`（GPU）、`TH0*`（SSD）、`TB0*`（电池）、`Ts0P`（平台） | 亚秒级 | 启动时枚举 SMC 键自动发现，因为后缀随机型不同（例如 M2 是 `Tg0e/f/m/n/q/r` 而不是 `Tg0D`）；读不到显示「—」 |
 | 芯片 / 机型 / macOS / 运行时间 | `sysctl machdep.cpu.brand_string`、`hw.model`；`ProcessInfo.operatingSystemVersion`、`systemUptime` | 静态 / 每次读取 | 显示在「硬件与系统」卡片；不需要任何权限 |
+| 卷与物理磁盘 | `FileManager.mountedVolumeURLs` + `statfs`；IORegistry `IOMedia` + `IOBlockStorageDriver`、`IOBSDNameMatching` | 卷 2 秒 / 速率 1 秒 | 内置、USB / Thunderbolt、SMB / NFS / AFP 共享；SSD SMART 仅内置 NVMe，USB 桥通常不提供 SMART |
 
 两条实践规则：
 
@@ -159,13 +195,13 @@ wattmeter/
 
 | 元素 | 说明 |
 | --- | --- |
-| 面板 | 400 × 918 pt（展开）/ 400 × 613 pt（收起），深色毛玻璃（`NSVisualEffectView`，`.popover` 材质、behind-window、darkAqua）。屏幕放不下时自动按可用高度收窄并可滚动，不会被裁掉 |
+| 面板 | 宽 400 pt，高度**按内容实测**（两块 USB 盘 + 一个 SMB 共享时 931 pt，只有启动卷时 904 pt，收起 600 pt），深色毛玻璃（`NSVisualEffectView`，`.popover` 材质、behind-window、darkAqua）。屏幕放不下时自动按可用高度收窄并可滚动，不会被裁掉 |
 | 卡片 | 16 pt 圆角、`white 4.8%` 轻表面 + 细描边；11.5 pt 半粗标题 + 着色图标；23–26 pt 圆角大号读数；9.5 pt 明细行（左侧灰色标签、右侧右对齐数值，`·` 连接相关数值） |
-| 面板结构 | 顶部身份区（品牌圆标、版本徽章、ⓘ）→ 整机功耗 / 电池 两张并排摘要卡 → 功率流向 → 外部供电 → 网络 → 硬件与系统 → **收起详细参数** → 四个圆形操作按钮（完整窗口、开机启动、语言、退出） |
+| 面板结构 | 顶部身份区（品牌圆标、版本徽章、ⓘ）→ 整机功耗 / 电池 两张并排摘要卡 → 功率流向 → 外部供电 → 网络 → 硬件与系统（芯片、内存、SSD、启动盘、外接 / 网络卷、温度、风扇、系统与运行）→ **收起详细参数** → 四个圆形操作按钮（完整窗口、开机启动、语言、退出） |
 | 收起详细参数 | 折叠所有明细行、网络卡与硬件与系统卡，只保留主读数、迷你趋势、电池条、流向图与占比条；状态会持久化 |
 | 流向图 | 364 × 180，面板内 0.9×、主窗口 1.35×：左侧电源端口在上、电池端口在下（**只要装了电池就始终显示**），中间整机，右侧负载（系统，有数据时再细分 CPU / GPU / ANE，以及屏幕 / 接口）。**拿不到数据的分项会自动隐藏**。圆角贝塞尔流线，渐变 + 辉光 + 指示能量方向的光点；充电时光点**从右往左**流入电池；线宽固定 14 pt，读数跳动时不会抖动 |
 | 强调色 | mint `#6EE0C2`（电源）、amber `#F5C273`（电池）、blue `#7DB0FA`（系统 / 网络）、purple `#BA9CF5`（硬件） |
-| 主窗口 | 1020 × 932 pt（可滚动，并按屏幕可用高度收窄）：顶部身份区 + 两栏 —— 左栏：摘要两卡、流向图、功率来源面积图（1 / 5 / 15 分钟 / 1 小时）、整机功率 / 电池净功率折线图；右栏（300 pt）：外部供电、网络、硬件与系统、存储（SSD SMART + 磁盘） |
+| 主窗口 | 1020 × 932 pt（可滚动，并按屏幕可用高度收窄）：顶部身份区 + 两栏 —— 左栏：摘要两卡、流向图、功率来源面积图（1 / 5 / 15 分钟 / 1 小时）、整机功率 / 电池净功率折线图；右栏（300 pt）：外部供电、网络、硬件与系统、存储（SSD SMART + 卷 + 每块盘的读写） |
 | 温度 | CPU / GPU / SSD / 电池（主窗口另有平台）温度以行内数值出现在「硬件与系统」卡片 |
 | 语言 | 英文 / 简体中文，面板底部或右键菜单切换（会持久化） |
 | 关于 | 同样换成卡片样式；版本号统一由 `AppInfo` 提供，面板版本徽章、关于窗口与诊断输出保持一致 |
@@ -220,14 +256,14 @@ dist/WattMeter.app/Contents/MacOS/WattMeter --selftest   # 采样 3.5 秒并打�
 dist/WattMeter.app/Contents/MacOS/WattMeter --diag       # 检查状态项是否创建成功
 dist/WattMeter.app/Contents/MacOS/WattMeter --system     # 芯片 / 系统 / 运行时间、内存、网络
 dist/WattMeter.app/Contents/MacOS/WattMeter --ssd        # SSD SMART：健康度、累计读写
-dist/WattMeter.app/Contents/MacOS/WattMeter --disk       # 磁盘读写速率与启动卷容量
+dist/WattMeter.app/Contents/MacOS/WattMeter --disk       # 每块物理盘 + 每个挂载卷（含 USB / 网络）
 dist/WattMeter.app/Contents/MacOS/WattMeter --battery    # 电池机型诊断（含容量 / 循环）
 dist/WattMeter.app/Contents/MacOS/WattMeter --panel-test # 真实弹出面板并折叠 / 展开，打印尺寸
 dist/WattMeter.app/Contents/MacOS/WattMeter --login-item status   # 查看开机自启状态
 dist/WattMeter.app/Contents/MacOS/WattMeter --login-item enable   # 开启（disable 关闭）
 ```
 
-snapshot 工具支持 `--lang zh|en`、`--state charging|battery|hybrid|ac|nochip|desktop`、
+snapshot 工具支持 `--lang zh|en`、`--state charging|battery|hybrid|ac|nochip|desktop|internal`、
 `--collapsed`（仅面板）、`--view dashboard|main|flow|about` 与 `--scale`。
 
 `scripts/package-dmg.sh` 生成的 DMG 内含 `WattMeter.app`、`Applications` 快捷方式和英文安装说明（`INSTALL.txt`，附简体中文段落）：打开后把 App 拖进 Applications 即可。
@@ -308,6 +344,7 @@ git push origin v<版本>
 6. 子系统功率来自私有 IOReport：macOS 27 会门控 Energy Model 的 CPU/DRAM 计数器（读数恒为 0），
    因此这些值可能显示「—」；macOS 26 及更早版本正常，GPU 计数器不受影响。
 7. 温度键随机型不同。应用会在启动时枚举 SMC 自动发现 `Tp*` / `Tg*` / `TH0*`，但部分 Mac 本身就没有 GPU 或电池传感器（台式机没有电池），这些行显示「—」。
+8. **外接 / 网络存储**按已挂载卷列出：USB 硬盘盒通常不提供 SMART（只有内置 NVMe 可读）；网络共享只显示容量与使用率（流量在「网络」卡片里）；卷每 2 秒在后台刷新，共享离线时保留上次读数、不阻塞采样；没有挂载卷的外接盘不会列出。
 
 ---
 

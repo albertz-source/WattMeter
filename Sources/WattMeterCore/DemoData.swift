@@ -14,15 +14,19 @@ public struct DemoGenerator {
     public let includeChips: Bool
     /// 是否模拟「有内置电池」；false 时模拟没有电池的台式机（Mac mini / Studio）
     public let includeBattery: Bool
+    /// 是否模拟外接 USB 盘与网络挂载卷；false 时只有启动卷（普通单盘机器）
+    public let includeRemovableStorage: Bool
 
     public init(seed: UInt64 = 0x5EED_1234, interval: TimeInterval = 1.0,
                 startTick: Int = 0, includeChips: Bool = true,
-                includeBattery: Bool = true) {
+                includeBattery: Bool = true,
+                includeRemovableStorage: Bool = true) {
         self.rng = SeededRandom(seed: seed)
         self.interval = interval
         self.tick = startTick
         self.includeChips = includeChips
         self.includeBattery = includeBattery
+        self.includeRemovableStorage = includeRemovableStorage
     }
 
     /// 生成下一帧演示读数
@@ -110,6 +114,58 @@ public struct DemoGenerator {
         let batteryTemp = 29 + load * 0.12
         let platformTemp = 36 + load * 0.22
 
+        // 磁盘：内置 NVMe + 两块 USB 外接盘 + 一个 SMB 网络卷
+        let internalRead = (6.0 + load * 0.22 + sin(t * 1.7) * 2.2) * 1_000_000
+        let internalWrite = (1.2 + load * 0.08 + abs(sin(t * 0.9)) * 1.1) * 1_000_000
+        let usb4Read = (abs(sin(t * 0.31)) * 0.6) * 1_000_000
+        let usb4Write = (0.2 + abs(sin(t * 0.53)) * 0.9) * 1_000_000
+        let usb5Read = (abs(sin(t * 0.23)) * 0.25) * 1_000_000
+        let usb5Write = (abs(sin(t * 0.41)) * 0.4) * 1_000_000
+
+        var volumes: [StorageVolume] = [
+            StorageVolume(id: "/", name: "Macintosh HD", mountPoint: "/",
+                          kind: .internalDisk, fileSystem: "APFS", deviceBSD: "disk0",
+                          remotePath: nil, freeBytes: 42.0e9, totalBytes: 245.1e9,
+                          readBytesPerSec: internalRead, writeBytesPerSec: internalWrite,
+                          readBytesTotal: 1.535e12, writeBytesTotal: 3.231e11),
+        ]
+        var disks: [PhysicalDisk] = [
+            PhysicalDisk(bsdName: "disk0", model: "APPLE SSD AP0256Z", vendor: "Apple",
+                         interconnect: "Apple Fabric", isExternal: false, sizeBytes: 251.0e9,
+                         readBytesPerSec: internalRead, writeBytesPerSec: internalWrite,
+                         readBytesTotal: 1.535e12, writeBytesTotal: 3.231e11),
+        ]
+        if includeRemovableStorage {
+            volumes.append(contentsOf: [
+                StorageVolume(id: "/Volumes/1T", name: "1T", mountPoint: "/Volumes/1T",
+                              kind: .externalDisk, fileSystem: "ExFAT", deviceBSD: "disk4",
+                              remotePath: nil, freeBytes: 24.1e9, totalBytes: 954.0e9,
+                              readBytesPerSec: usb4Read, writeBytesPerSec: usb4Write,
+                              readBytesTotal: 4.35e9, writeBytesTotal: 0.03e9),
+                StorageVolume(id: "/Volumes/未命名1", name: "未命名1", mountPoint: "/Volumes/未命名1",
+                              kind: .externalDisk, fileSystem: "ExFAT", deviceBSD: "disk5",
+                              remotePath: nil, freeBytes: 806.0e9, totalBytes: 931.0e9,
+                              readBytesPerSec: usb5Read, writeBytesPerSec: usb5Write,
+                              readBytesTotal: 6.92e9, writeBytesTotal: 0.19e9),
+                StorageVolume(id: "/Volumes/mydata", name: "mydata", mountPoint: "/Volumes/mydata",
+                              kind: .network, fileSystem: "SMB", deviceBSD: nil,
+                              remotePath: "smb://192.168.100.2/mydata",
+                              freeBytes: 138.0e9, totalBytes: 1090.0e9,
+                              readBytesPerSec: nil, writeBytesPerSec: nil,
+                              readBytesTotal: nil, writeBytesTotal: nil),
+            ])
+            disks.append(contentsOf: [
+                PhysicalDisk(bsdName: "disk4", model: "RTL9210B-CG", vendor: "Realtek",
+                             interconnect: "USB", isExternal: true, sizeBytes: 1024.2e9,
+                             readBytesPerSec: usb4Read, writeBytesPerSec: usb4Write,
+                             readBytesTotal: 4.35e9, writeBytesTotal: 0.03e9),
+                PhysicalDisk(bsdName: "disk5", model: "RTL9210B-CG", vendor: "Realtek",
+                             interconnect: "USB", isExternal: true, sizeBytes: 1000.2e9,
+                             readBytesPerSec: usb5Read, writeBytesPerSec: usb5Write,
+                             readBytesTotal: 6.92e9, writeBytesTotal: 0.19e9),
+            ])
+        }
+
         return PowerReading(
             timestamp: now,
             systemPowerW: system,
@@ -185,13 +241,15 @@ public struct DemoGenerator {
             ssdPowerCycles: 2889,
             ssdUnsafeShutdowns: 53,
             ssdNvmeTempC: 34,
-            diskCount: 1,
-            diskReadBytesPerSec: (6.0 + load * 0.22 + sin(t * 1.7) * 2.2) * 1_000_000,
-            diskWriteBytesPerSec: (1.2 + load * 0.08 + abs(sin(t * 0.9)) * 1.1) * 1_000_000,
-            diskReadBytesTotal: 1.535e12,
-            diskWriteBytesTotal: 3.231e11,
-            diskFreeBytes: 420.3e9,
-            diskTotalBytes: 994.7e9,
+            storageVolumes: volumes,
+            physicalDisks: disks,
+            diskCount: disks.count,
+            diskReadBytesPerSec: internalRead + usb4Read + usb5Read,
+            diskWriteBytesPerSec: internalWrite + usb4Write + usb5Write,
+            diskReadBytesTotal: 1.546e12,
+            diskWriteBytesTotal: 3.234e11,
+            diskFreeBytes: 42.0e9,
+            diskTotalBytes: 245.1e9,
             batteryDesignCapacityMAh: hasBattery ? 6075 : nil,
             batteryFullChargeCapacityMAh: hasBattery ? 5640 : nil,
             batteryCycleCount: hasBattery ? 213 : nil,
@@ -216,7 +274,8 @@ public struct DemoGenerator {
                                endingAt now: Date = Date(),
                                endPhase: Double? = nil,
                                includeChips: Bool = true,
-                               includeBattery: Bool = true) -> [PowerReading] {
+                               includeBattery: Bool = true,
+                               includeRemovableStorage: Bool = true) -> [PowerReading] {
         let cycle = 110.0
         var lastTick = (seconds - 1) % 110
         if let endPhase {
@@ -224,7 +283,8 @@ public struct DemoGenerator {
         }
         let startTick = ((lastTick - (seconds - 1)) % Int(cycle) + Int(cycle)) % Int(cycle)
         var generator = DemoGenerator(seed: seed, startTick: startTick,
-                                      includeChips: includeChips, includeBattery: includeBattery)
+                                      includeChips: includeChips, includeBattery: includeBattery,
+                                      includeRemovableStorage: includeRemovableStorage)
         var result: [PowerReading] = []
         for i in 0..<seconds {
             let time = now.addingTimeInterval(Double(i - seconds + 1))

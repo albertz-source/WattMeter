@@ -904,62 +904,263 @@ static void read_nvme_smart(SPReader *reader, SPReading *r) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 磁盘 I/O：IOBlockStorageDriver.Statistics（累计字节数）               */
+/* 磁盘 I/O：每块物理盘（IOMedia）+ IOBlockStorageDriver.Statistics      */
+/*                                                                     */
+/* 只统计「整盘 IOMedia 且父节点是 IOBlockStorageDriver」的物理磁盘：      */
+/*   - 内置 NVMe（disk0）                                                 */
+/*   - 外接 USB / Thunderbolt 磁盘（disk4 / disk5 …）                     */
+/* APFS 合成容器 / 快照、挂载的磁盘映像（DMG）不计入。                     */
+/* 每块盘记录型号、互联方式、是否外接、容量与累计读写字节数。               */
 /* ------------------------------------------------------------------ */
+
+static int disk_sort_key(const char *bsd) {
+    if (strncmp(bsd, "disk", 4) == 0) return atoi(bsd + 4);
+    return 100000;
+}
 
 static void read_disk_stats(SPReading *r) {
     io_iterator_t iter = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault,
-                                     IOServiceMatching("IOBlockStorageDriver"), &iter) != KERN_SUCCESS) {
+                                     IOServiceMatching("IOMedia"), &iter) != KERN_SUCCESS) {
         return;
     }
 
+    struct {
+        char bsd[16];
+        char model[64];
+        char vendor[32];
+        char interconnect[24];
+        int external;
+        int removable;
+        double size;
+        double readBytes, writeBytes, readOps, writeOps;
+    } found[SP_MAX_DISKS];
+    memset(found, 0, sizeof found);
     int count = 0;
-    double readBytes = 0, writeBytes = 0, readOps = 0, writeOps = 0;
+
     io_service_t svc = 0;
     while ((svc = IOIteratorNext(iter))) {
-        /* 排除磁盘映像（挂载 DMG 会产生一个虚拟磁盘），只统计真实磁盘 */
-        int isImage = 0;
+        CFTypeRef whole = IORegistryEntryCreateCFProperty(svc, CFSTR("Whole"), kCFAllocatorDefault, 0);
+        int isWhole = whole && CFGetTypeID(whole) == CFBooleanGetTypeID() &&
+                      CFBooleanGetValue((CFBooleanRef)whole);
+        if (whole) CFRelease(whole);
+        if (!isWhole) { IOObjectRelease(svc); continue; }
+
+        /* 物理盘：父节点直接是 IOBlockStorageDriver；APFS 合成盘（disk1/2/3…）跳过 */
         io_registry_entry_t parent = 0;
-        if (IORegistryEntryGetParentEntry(svc, kIOServicePlane, &parent) == KERN_SUCCESS) {
-            CFTypeRef chars = IORegistryEntryCreateCFProperty(parent, CFSTR("Device Characteristics"),
-                                                             kCFAllocatorDefault, 0);
-            if (chars && CFGetTypeID(chars) == CFDictionaryGetTypeID()) {
-                char product[128] = {0};
-                cf_string((CFDictionaryRef)chars, CFSTR("Product Name"), product, sizeof product);
-                if (strstr(product, "Disk Image") != NULL || strstr(product, "DiskImage") != NULL) {
-                    isImage = 1;
-                }
-            }
-            if (chars) CFRelease(chars);
+        if (IORegistryEntryGetParentEntry(svc, kIOServicePlane, &parent) != KERN_SUCCESS) {
+            IOObjectRelease(svc);
+            continue;
+        }
+        io_name_t pcls;
+        IOObjectGetClass(parent, pcls);
+        if (strcmp(pcls, "IOBlockStorageDriver") != 0) {
             IOObjectRelease(parent);
+            IOObjectRelease(svc);
+            continue;
         }
 
-        if (!isImage) {
-            CFTypeRef stats = IORegistryEntryCreateCFProperty(svc, CFSTR("Statistics"),
-                                                             kCFAllocatorDefault, 0);
-            if (stats && CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
-                CFDictionaryRef d = (CFDictionaryRef)stats;
-                readBytes  += cf_double(d, CFSTR("Bytes (Read)"), 0.0);
-                writeBytes += cf_double(d, CFSTR("Bytes (Write)"), 0.0);
-                readOps    += cf_double(d, CFSTR("Operations (Read)"), 0.0);
-                writeOps   += cf_double(d, CFSTR("Operations (Write)"), 0.0);
-                count++;
-            }
+        CFTypeRef stats = IORegistryEntryCreateCFProperty(parent, CFSTR("Statistics"),
+                                                          kCFAllocatorDefault, 0);
+        if (!stats || CFGetTypeID(stats) != CFDictionaryGetTypeID()) {
             if (stats) CFRelease(stats);
+            IOObjectRelease(parent);
+            IOObjectRelease(svc);
+            continue;
+        }
+        CFDictionaryRef sd = (CFDictionaryRef)stats;
+        double rb = cf_double(sd, CFSTR("Bytes (Read)"), 0.0);
+        double wb = cf_double(sd, CFSTR("Bytes (Write)"), 0.0);
+        double ro = cf_double(sd, CFSTR("Operations (Read)"), 0.0);
+        double wo = cf_double(sd, CFSTR("Operations (Write)"), 0.0);
+        CFRelease(stats);
+        IOObjectRelease(parent);
+
+        char bsd[16] = {0};
+        CFTypeRef bsdRef = IORegistryEntryCreateCFProperty(svc, CFSTR("BSD Name"),
+                                                           kCFAllocatorDefault, 0);
+        if (bsdRef && CFGetTypeID(bsdRef) == CFStringGetTypeID()) {
+            CFStringGetCString((CFStringRef)bsdRef, bsd, sizeof bsd, kCFStringEncodingUTF8);
+        }
+        if (bsdRef) CFRelease(bsdRef);
+        if (bsd[0] == '\0') { IOObjectRelease(svc); continue; }
+
+        double size = 0;
+        CFTypeRef sizeRef = IORegistryEntryCreateCFProperty(svc, CFSTR("Size"),
+                                                            kCFAllocatorDefault, 0);
+        if (sizeRef && CFGetTypeID(sizeRef) == CFNumberGetTypeID()) {
+            long long v = 0;
+            if (CFNumberGetValue((CFNumberRef)sizeRef, kCFNumberLongLongType, &v)) size = (double)v;
+        }
+        if (sizeRef) CFRelease(sizeRef);
+        if (size <= 0) { IOObjectRelease(svc); continue; }
+
+        int removable = 0;
+        CFTypeRef remRef = IORegistryEntryCreateCFProperty(svc, CFSTR("Removable"),
+                                                           kCFAllocatorDefault, 0);
+        if (remRef && CFGetTypeID(remRef) == CFBooleanGetTypeID()) {
+            removable = CFBooleanGetValue((CFBooleanRef)remRef) ? 1 : 0;
+        }
+        if (remRef) CFRelease(remRef);
+
+        /* 型号 / 厂商 / 互联方式：向上找 Device Characteristics 与 Protocol Characteristics */
+        char model[64] = {0}, vendor[32] = {0}, interconnect[24] = {0};
+        int external = 0;
+        io_registry_entry_t node = svc;
+        IOObjectRetain(node);
+        for (int depth = 0; depth < 7 && node; depth++) {
+            CFTypeRef dev = IORegistryEntryCreateCFProperty(node, CFSTR("Device Characteristics"),
+                                                            kCFAllocatorDefault, 0);
+            if (dev && CFGetTypeID(dev) == CFDictionaryGetTypeID()) {
+                if (model[0] == '\0') {
+                    cf_string((CFDictionaryRef)dev, CFSTR("Product Name"), model, sizeof model);
+                }
+                if (vendor[0] == '\0') {
+                    cf_string((CFDictionaryRef)dev, CFSTR("Vendor Name"), vendor, sizeof vendor);
+                }
+            }
+            if (dev) CFRelease(dev);
+
+            CFTypeRef proto = IORegistryEntryCreateCFProperty(node, CFSTR("Protocol Characteristics"),
+                                                              kCFAllocatorDefault, 0);
+            if (proto && CFGetTypeID(proto) == CFDictionaryGetTypeID()) {
+                char loc[32] = {0};
+                if (interconnect[0] == '\0') {
+                    cf_string((CFDictionaryRef)proto, CFSTR("Physical Interconnect"),
+                              interconnect, sizeof interconnect);
+                }
+                cf_string((CFDictionaryRef)proto, CFSTR("Physical Interconnect Location"),
+                          loc, sizeof loc);
+                if (strcmp(loc, "External") == 0) external = 1;
+            }
+            if (proto) CFRelease(proto);
+
+            io_registry_entry_t next = 0;
+            if (IORegistryEntryGetParentEntry(node, kIOServicePlane, &next) != KERN_SUCCESS) {
+                IOObjectRelease(node);
+                node = 0;
+                break;
+            }
+            IOObjectRelease(node);
+            node = next;
+        }
+        if (node) IOObjectRelease(node);
+
+        /* 挂载的磁盘映像（DMG）不当作物理磁盘 */
+        if (strstr(model, "Disk Image") != NULL || strstr(model, "DiskImage") != NULL) {
+            IOObjectRelease(svc);
+            continue;
+        }
+
+        if (count < SP_MAX_DISKS) {
+            snprintf(found[count].bsd, sizeof found[count].bsd, "%s", bsd);
+            snprintf(found[count].model, sizeof found[count].model, "%s", model);
+            snprintf(found[count].vendor, sizeof found[count].vendor, "%s", vendor);
+            snprintf(found[count].interconnect, sizeof found[count].interconnect, "%s", interconnect);
+            found[count].external = external;
+            found[count].removable = removable;
+            found[count].size = size;
+            found[count].readBytes = rb;
+            found[count].writeBytes = wb;
+            found[count].readOps = ro;
+            found[count].writeOps = wo;
+            count++;
         }
         IOObjectRelease(svc);
     }
     IOObjectRelease(iter);
+    if (count == 0) return;
 
-    if (count > 0) {
-        r->diskAvailable = 1;
-        r->diskCount = count;
-        r->diskReadBytes = readBytes;
-        r->diskWriteBytes = writeBytes;
-        r->diskReadOps = readOps;
-        r->diskWriteOps = writeOps;
+    /* 按 disk 序号排序：disk0、disk4、disk5 … 顺序稳定 */
+    for (int i = 0; i < count - 1; i++) {
+        for (int j = 0; j < count - 1 - i; j++) {
+            if (disk_sort_key(found[j].bsd) > disk_sort_key(found[j + 1].bsd)) {
+                __typeof__(found[0]) tmp = found[j];
+                found[j] = found[j + 1];
+                found[j + 1] = tmp;
+            }
+        }
     }
+
+    double totalRead = 0, totalWrite = 0, totalReadOps = 0, totalWriteOps = 0;
+    for (int i = 0; i < count; i++) {
+        snprintf(r->diskBSD[i], sizeof r->diskBSD[i], "%s", found[i].bsd);
+        snprintf(r->diskModel[i], sizeof r->diskModel[i], "%s", found[i].model);
+        snprintf(r->diskVendor[i], sizeof r->diskVendor[i], "%s", found[i].vendor);
+        snprintf(r->diskInterconnect[i], sizeof r->diskInterconnect[i], "%s", found[i].interconnect);
+        r->diskIsExternal[i] = found[i].external;
+        r->diskIsRemovable[i] = found[i].removable;
+        r->diskSizeBytes[i] = found[i].size;
+        r->diskReadBytesPerDisk[i] = found[i].readBytes;
+        r->diskWriteBytesPerDisk[i] = found[i].writeBytes;
+        r->diskReadOpsPerDisk[i] = found[i].readOps;
+        r->diskWriteOpsPerDisk[i] = found[i].writeOps;
+        totalRead += found[i].readBytes;
+        totalWrite += found[i].writeBytes;
+        totalReadOps += found[i].readOps;
+        totalWriteOps += found[i].writeOps;
+    }
+    r->physicalDiskCount = count;
+    r->diskAvailable = 1;
+    r->diskCount = count;
+    r->diskReadBytes = totalRead;
+    r->diskWriteBytes = totalWrite;
+    r->diskReadOps = totalReadOps;
+    r->diskWriteOps = totalWriteOps;
+}
+
+/* 把挂载卷的设备（"/dev/disk3s1s1"、"disk4s1"…）解析成物理整盘 BSD 名。
+   APFS 合成容器会沿父链走到真正挂着 IOBlockStorageDriver 的那块整盘。 */
+int32_t sp_resolve_physical_disk(const char *device, char *out, int32_t len) {
+    if (!device || !out || len < 8) return 0;
+    const char *p = device;
+    if (strncmp(p, "/dev/", 5) == 0) p += 5;
+    if (strncmp(p, "disk", 4) != 0) return 0;
+
+    char bsd[32] = {0};
+    snprintf(bsd, sizeof bsd, "%s", p);
+
+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault,
+                                                   IOBSDNameMatching(kIOMainPortDefault, 0, bsd));
+    if (!svc) {
+        /* 某些快照卷（disk3s1s1）没有对应 IOMedia：退回整盘名 disk3 */
+        char base[32] = {0};
+        size_t i = 0;
+        while (bsd[i] && i + 1 < sizeof base && (bsd[i] != 's' || i == 0)) {
+            base[i] = bsd[i];
+            i++;
+        }
+        base[i] = '\0';
+        svc = IOServiceGetMatchingService(kIOMainPortDefault,
+                                          IOBSDNameMatching(kIOMainPortDefault, 0, base));
+    }
+    if (!svc) return 0;
+
+    io_registry_entry_t node = svc;
+    IOObjectRetain(node);
+    for (int depth = 0; depth < 10 && node; depth++) {
+        io_registry_entry_t parent = 0;
+        if (IORegistryEntryGetParentEntry(node, kIOServicePlane, &parent) != KERN_SUCCESS) break;
+        io_name_t pcls;
+        IOObjectGetClass(parent, pcls);
+        if (strcmp(pcls, "IOBlockStorageDriver") == 0) {
+            int ok = 0;
+            CFTypeRef nameRef = IORegistryEntryCreateCFProperty(node, CFSTR("BSD Name"),
+                                                                kCFAllocatorDefault, 0);
+            if (nameRef && CFGetTypeID(nameRef) == CFStringGetTypeID()) {
+                CFStringGetCString((CFStringRef)nameRef, out, (CFIndex)len, kCFStringEncodingUTF8);
+                ok = 1;
+            }
+            if (nameRef) CFRelease(nameRef);
+            IOObjectRelease(parent);
+            IOObjectRelease(node);
+            return ok;
+        }
+        IOObjectRelease(node);
+        node = parent;
+    }
+    if (node) IOObjectRelease(node);
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */

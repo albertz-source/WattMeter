@@ -427,20 +427,23 @@ public struct MainWindowView: View {
         let latest = store.latest
         let model = latest?.ssdModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasSSD = latest?.hasSSDSmart ?? false
-        let hasDisk = (latest?.diskTotalBytes != nil) || (latest?.hasDiskActivity ?? false)
+        let hasVolumes = !(latest?.storageVolumes.isEmpty ?? true)
+        let hasDisks = !(latest?.physicalDisks.isEmpty ?? true)
         DetailCard(icon: "internaldrive", tint: Palette.mint, title: L("存储"),
                    subtitle: model.isEmpty ? nil : model,
                    padding: cardPadding, spacing: cardSpacing) {
-            if let r = latest, hasSSD || hasDisk {
+            if let r = latest, hasSSD || hasVolumes || hasDisks {
                 VStack(alignment: .leading, spacing: cardSpacing) {
                     if hasSSD {
                         ssdBlock(r)
                     }
-                    if hasSSD && hasDisk {
-                        DetailDivider()
+                    if hasVolumes {
+                        if hasSSD { DetailDivider() }
+                        volumesBlock(r)
                     }
-                    if hasDisk {
-                        diskBlock(r)
+                    if hasDisks {
+                        if hasSSD || hasVolumes { DetailDivider() }
+                        disksBlock(r)
                     }
                 }
             } else {
@@ -468,38 +471,132 @@ public struct MainWindowView: View {
 
             DetailGroup(spacing: rowSpacing) {
                 if r.ssdWriteBytesTotal != nil {
-                    DetailRow(L("总写入量"), r.ssdWriteTotalText)
+                    DetailRow(L("总写入量"), r.ssdWriteTotalText, fontSize: 9)
                 }
                 if r.ssdReadBytesTotal != nil {
-                    DetailRow(L("总读取量"), r.ssdReadTotalText)
+                    DetailRow(L("总读取量"), r.ssdReadTotalText, fontSize: 9)
                 }
                 if r.ssdPowerOnHours != nil {
-                    DetailRow(capFirst(L("通电")), r.ssdPowerOnHoursText + " h")
+                    DetailRow(capFirst(L("通电")), r.ssdPowerOnHoursText + " h", fontSize: 9)
                 }
                 if let cycles = r.ssdPowerCycles {
-                    DetailRow(capFirst(L("上电")), "\(cycles)")
+                    DetailRow(capFirst(L("上电")), "\(cycles)", fontSize: 9)
                 }
                 if let unsafe = r.ssdUnsafeShutdowns {
-                    DetailRow(capFirst(L("异常断电")), "\(unsafe)")
+                    DetailRow(capFirst(L("异常断电")), "\(unsafe)", fontSize: 9)
                 }
                 if let spare = r.ssdAvailableSpare, spare.isFinite {
-                    DetailRow(capFirst(L("备用块")), String(format: "%.0f%%", spare))
+                    DetailRow(capFirst(L("备用块")), String(format: "%.0f%%", spare), fontSize: 9)
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private func diskBlock(_ r: PowerReading) -> some View {
-        VStack(alignment: .leading, spacing: cardSpacing) {
-            if let total = r.diskTotalBytes, total > 0, r.diskFreeBytes != nil {
-                DetailRow(L("磁盘"), diskSummaryText(r))
-                MiniBar(value: r.diskUsedShare, tint: Palette.blue, height: 5)
-            }
-            if r.hasDiskActivity {
-                DetailRow(L("磁盘读写"), diskIOText(r))
+    /// 小标题 + 右侧摘要（卷 / 磁盘读写）
+    private func sectionCaption(_ title: String, trailing: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.52))
+            Spacer(minLength: 6)
+            if let trailing {
+                Text(trailing)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(Surface.caption)
+                    .lineLimit(1)
             }
         }
+    }
+
+    // MARK: - 卷（内置 / 外接 USB / 网络共享）
+
+    @ViewBuilder
+    private func volumesBlock(_ r: PowerReading) -> some View {
+        VStack(alignment: .leading, spacing: cardSpacing) {
+            sectionCaption(L("卷"), trailing: volumesSummary(r))
+            DetailGroup(spacing: rowSpacing) {
+                ForEach(r.storageVolumes) { volume in
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        DetailRow(volume.name, volumeRowText(volume),
+                                  icon: volume.kind.icon,
+                                  iconTint: volumeTint(volume.kind),
+                                  fontSize: 9)
+                        if let remote = volume.remotePath {
+                            Text(remote)
+                                .font(.system(size: 8))
+                                .foregroundStyle(Surface.caption)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.leading, 15)
+                        }
+                    }
+                    .help(volumeTooltip(volume))
+                }
+            }
+        }
+    }
+
+    private func volumesSummary(_ r: PowerReading) -> String? {
+        var parts: [String] = []
+        let localOthers = r.storageVolumes.filter { $0.isLocal && $0.mountPoint != "/" }
+        if !localOthers.isEmpty { parts.append("\(localOthers.count) " + L("本地")) }
+        if !r.networkVolumes.isEmpty {
+            parts.append("\(r.networkVolumes.count) " + L("网络"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func volumeTint(_ kind: StorageKind) -> Color {
+        switch kind {
+        case .internalDisk: return Palette.mint
+        case .externalDisk: return Palette.amber
+        case .network: return Palette.blue
+        case .other: return Palette.muted
+        }
+    }
+
+    /// 「Free 41.5 GB / 245.1 GB · used 83%」；网络卷的远端地址单独一行显示
+    private func volumeRowText(_ volume: StorageVolume) -> String {
+        var parts: [String] = []
+        parts.append(capFirst(L("可用")) + " " + volume.capacityText)
+        if let share = volume.usedShare {
+            parts.append(L("已用") + " " + String(format: "%.0f%%", share * 100))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func volumeTooltip(_ volume: StorageVolume) -> String {
+        var parts = [volume.mountPoint, volume.fileSystem, L(volume.kind.label)]
+        if let device = volume.deviceBSD { parts.append(device) }
+        if let remote = volume.remotePath { parts.append(remote) }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - 物理磁盘读写
+
+    @ViewBuilder
+    private func disksBlock(_ r: PowerReading) -> some View {
+        VStack(alignment: .leading, spacing: cardSpacing) {
+            sectionCaption(L("磁盘读写"), trailing: disksSummary(r))
+            DetailGroup(spacing: rowSpacing) {
+                ForEach(r.physicalDisks) { disk in
+                    DetailRow(disk.shortName, diskRowText(disk),
+                              icon: disk.isExternal ? "externaldrive" : "internaldrive",
+                              iconTint: disk.isExternal ? Palette.amber : Palette.mint,
+                              fontSize: 9)
+                        .help((disk.model ?? disk.bsdName) + " · " + disk.sizeText)
+                }
+            }
+        }
+    }
+
+    private func disksSummary(_ r: PowerReading) -> String? {
+        guard r.diskReadBytesPerSec != nil || r.diskWriteBytesPerSec != nil else { return nil }
+        return "↓ " + r.diskReadText + " · ↑ " + r.diskWriteText
+    }
+
+    private func diskRowText(_ disk: PhysicalDisk) -> String {
+        L("读取") + " " + disk.readText + " · " + L("写入") + " " + disk.writeText
     }
 
     // MARK: - 状态
@@ -677,25 +774,6 @@ public struct MainWindowView: View {
         if let lo = reading.fanMinRPM, let hi = reading.fanMaxRPM,
            lo.isFinite, hi.isFinite, hi > lo {
             parts.append(String(format: "%.0f–%.0f RPM", lo, hi))
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func diskSummaryText(_ reading: PowerReading) -> String {
-        var text = capFirst(L("可用")) + " " + reading.diskCapacityText
-        if let used = reading.diskUsedShare, used.isFinite {
-            text += " · " + L("已用空间") + " " + "\(Int((used * 100).rounded()))%"
-        }
-        return text
-    }
-
-    private func diskIOText(_ reading: PowerReading) -> String {
-        var parts: [String] = []
-        if reading.diskReadBytesPerSec != nil {
-            parts.append(L("读取") + " " + reading.diskReadText)
-        }
-        if reading.diskWriteBytesPerSec != nil {
-            parts.append(L("写入") + " " + reading.diskWriteText)
         }
         return parts.joined(separator: " · ")
     }

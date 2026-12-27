@@ -25,9 +25,9 @@ A native macOS menu-bar power monitor. It shows real-time system power, how much
 | Total power | The menu bar shows live power — **adapter input by default** (switch to wall estimate / system power / battery power from the right-click menu); the panel's 整机功耗 card shows a large system readout from AppleSMC `PSTR` with a live sparkline |
 | Where the power comes from | A Sankey-style flow diagram: adapter and battery ports on the left, the system in the middle, loads on the right; plus a split bar in the 外部供电 card. The battery node is **always** present when a battery is installed |
 | Visualisation | Flow diagram; stacked area chart (adapter vs battery, 1 / 5 / 15 min); line chart of total power and net battery power in the main window |
-| Detailed parameters | Cards with aligned **label — value** rows: 整机功耗 (peak / average / session / share), 电池 (net power, health, cycles, capacity), 外部供电 (input V × A, wall estimate, loss), 网络 (one row per connection), 硬件与系统 (chip, SoC breakdown, RAM, SSD SMART, disk, temperatures, fan, uptime, macOS). A “Hide details” bar collapses the rows; the choice is remembered |
+| Detailed parameters | Cards with aligned **label — value** rows: 整机功耗 (peak / average / session / share), 电池 (net power, health, cycles, capacity), 外部供电 (input V × A, wall estimate, loss), 网络 (one row per connection), 硬件与系统 (chip, RAM, SSD SMART, boot / external / network volumes, temperatures, fan, uptime, macOS). A “Hide details” bar collapses the rows; the choice is remembered |
 
-Also included: adapter DC input (with measured input voltage and current) and rated wattage, estimated wall power, battery percentage and time remaining, **battery health with full-charge / design capacity and cycle count**, **disk read / write throughput with volume free space**, **SSD SMART lifetime writes / reads and health**, **memory usage, per-interface network rates / link speed / since-boot traffic**, **chip & model, macOS version and uptime**, fan RPM, CPU / GPU / SSD / battery / platform temperatures, display backlight power, USB-C output power, and session energy (Wh).
+Also included: adapter DC input (with measured input voltage and current) and rated wattage, estimated wall power, battery percentage and time remaining, **battery health with full-charge / design capacity and cycle count**, **storage — every mounted volume (internal disk, USB / Thunderbolt disks and SMB / NFS / AFP network shares) with free / total / used %, per-disk read / write rates and SSD SMART health**, **memory usage, per-interface network rates / link speed / since-boot traffic**, **chip & model, macOS version and uptime**, fan RPM, CPU / GPU / SSD / battery / platform temperatures, display backlight power, USB-C output power, and session energy (Wh).
 
 ---
 
@@ -51,6 +51,45 @@ charging       = max(0, input - load)
 
 A 0.7 W dead band prevents sampling skew from being shown as battery supply.
 
+### Storage: internal disk, USB disks and network shares
+
+Every mounted volume is listed — the internal boot volume, inserted **USB / Thunderbolt** disks and
+**SMB / NFS / AFP / WebDAV** network shares — together with every physical disk:
+
+- **Volumes**: name, kind (internal / external / network), filesystem, free / total / used %; network
+  shares also show their remote address (e.g. `smb://192.168.100.2/mydata`).
+- **Physical disks**: BSD name, model, interconnect (`Apple Fabric` / `USB` / `Thunderbolt`), size and
+  each disk's own read / write rates (`disk0 · Apple Fabric`, `disk4 · USB`, …).
+- **SSD SMART** (health, lifetime read / written, power-on hours, power-ons, unsafe shutdowns, spare
+  blocks) is read from the internal NVMe drive. USB enclosures and network shares do not expose
+  SMART, so they show capacity and activity instead.
+- The **main window → Storage** card lists the volumes and per-disk I/O; the **panel → Hardware &
+  system** card shows the boot volume plus compact `External` / `Network` rows whenever such volumes
+  exist. The panel measures its real content height, so it grows when a USB disk or network share is
+  mounted (931 pt with two USB disks + one SMB share, 904 pt with the boot volume only, 600 pt
+  collapsed).
+- `--disk` prints every physical disk and mounted volume:
+
+```text
+物理磁盘: 3 块   读取合计: 3.0 MB/s   写入合计: 5.4 MB/s
+  disk0  APPLE SSD AP0256Z  Apple Fabric  内置  251.0 GB  读 3.0 MB/s / 写 5.4 MB/s
+  disk4  RTL9210B-CG  USB  外接  1.02 TB  读 0 B/s / 写 0 B/s
+挂载卷: 4 个
+  Macintosh HD  /  APFS  内置  可用 41.5 GB / 245.1 GB（已用 83%）
+  1T  /Volumes/1T  ExFAT  外接  可用 25.8 GB / 1.02 TB（已用 97%）
+  mydata  /Volumes/mydata  SMB  网络  可用 147.7 GB / 1.08 TB（已用 86%）  smb://192.168.100.2/mydata
+```
+
+Volume enumeration and `statfs` refresh every 2 s on a background queue, so an unreachable network
+share cannot stall the 1 Hz power sampling. APFS synthetic containers, snapshots, `autofs` / `devfs`,
+`/System/Volumes/*` and mounted disk images are excluded; each physical disk is counted once.
+
+| Panel with two USB disks + one SMB share | Panel with the boot volume only |
+| --- | --- |
+| ![storage](docs/preview-panel.png) | ![internal](docs/preview-panel-internal.png) |
+
+---
+
 ## 2. Data sources
 
 | Source | API / keys | Typical refresh | Notes |
@@ -68,6 +107,7 @@ A 0.7 W dead band prevents sampling skew from being shown as battery supply.
 | USB-C output | AppleSMC `D1..D4 JV×JI`, else `PowerOutDetails` | sub-second | charging input channel is excluded |
 | Component temperatures | AppleSMC `Tp*` (CPU), `Tg*` (GPU), `TH0*` (SSD), `TB0*` (battery), `Ts0P` (platform) | sub-second | the app enumerates SMC keys at launch, because suffixes differ per model (e.g. M2 exposes `Tg0e/f/m/n/q/r` instead of `Tg0D`); unavailable components show “—” |
 | Chip / model / macOS / uptime | `sysctl machdep.cpu.brand_string`, `hw.model`; `ProcessInfo.operatingSystemVersion`, `systemUptime` | static / per read | shown in the Hardware & system card; no privileges needed |
+| Volumes & physical disks | `FileManager.mountedVolumeURLs` + `statfs`; IORegistry `IOMedia` + `IOBlockStorageDriver`, `IOBSDNameMatching` | 2 s (volumes) / 1 s (rates) | internal, USB / Thunderbolt and SMB / NFS / AFP shares; SSD SMART only on the internal NVMe; USB bridges usually expose no SMART |
 
 Two practical rules:
 
@@ -162,13 +202,13 @@ diagram still follow [PowerLens](https://github.com/kinghhhin-design/power).
 
 | Element | Detail |
 | --- | --- |
-| Panel | 400 × 918 pt expanded / 400 × 613 pt collapsed, dark frosted glass (`NSVisualEffectView` with `.popover` material, behind-window, darkAqua). On a display too short for the content, the popover clamps to the available height and scrolls instead of being cut off |
+| Panel | 400 pt wide, height **measured from the content** (931 pt with two USB disks + one SMB share, 904 pt with the boot volume only, 600 pt collapsed), dark frosted glass (`NSVisualEffectView` with `.popover` material, behind-window, darkAqua). On a display too short for the content, the popover clamps to the available height and scrolls instead of being cut off |
 | Cards | 16 pt radius, soft `white 4.8%` surface with a hairline border; 11.5 pt semibold title with a tinted icon chip; 23–26 pt rounded headline readings; 9.5 pt detail rows with muted labels on the left and right-aligned values (`·` joins related numbers) |
-| Panel layout | header (app mark, version chip, ⓘ) → 整机功耗 / 电池 summary cards → 功率流向 → 外部供电 → 网络 → 硬件与系统 → **Hide details** bar → four circular actions (full window, launch at login, language, quit) |
+| Panel layout | header (app mark, version chip, ⓘ) → 整机功耗 / 电池 summary cards → 功率流向 → 外部供电 → 网络 → 硬件与系统 (chip, RAM, SSD, boot disk, external / network volumes, temperatures, fan, OS & uptime) → **Hide details** bar → four circular actions (full window, launch at login, language, quit) |
 | Hide details | collapses every detail row, the 网络 card and the 硬件与系统 card, leaving the headline readings, the sparkline, the battery bar, the flow diagram and the split bar; the choice is persisted |
 | Flow diagram | 364 × 180, shown at 0.9× in the panel and 1.35× in the main window: adapter port on top, battery port below (the battery is always drawn when one is installed), the Mac in the middle, loads on the right — system (split further into CPU / GPU / ANE when those readings exist) plus display / ports. Chip branches with no data are **hidden**. Rounded bezier links with gradient, glow and dots showing the direction of power; while charging the battery link runs **right-to-left**. Link width is fixed at 14 pt so the diagram does not jitter |
 | Accents | mint `#6EE0C2` (power), amber `#F5C273` (battery), blue `#7DB0FA` (system / network), purple `#BA9CF5` (hardware) |
-| Main window | 1020 × 932 pt (scrollable, and clamped to the display height): header, then two columns — left: summary cards, flow diagram, source-over-time area chart (1 / 5 / 15 min / 1 h), system/net-battery line chart; right (300 pt): 外部供电, 网络, 硬件与系统, 存储 (SSD SMART + disk) |
+| Main window | 1020 × 932 pt (scrollable, and clamped to the display height): header, then two columns — left: summary cards, flow diagram, source-over-time area chart (1 / 5 / 15 min / 1 h), system/net-battery line chart; right (300 pt): 外部供电, 网络, 硬件与系统, 存储 (SSD SMART + volumes + per-disk I/O) |
 | Temperatures | CPU / GPU / SSD / battery (and platform in the main window) readings appear as rows in 硬件与系统 |
 | Language | English / 简体中文, switch in the panel footer or via the right-click menu (persisted) |
 | About | Restyled with the same cards; version/build come from one shared source (`AppInfo`), so the panel chip, the About window and diagnostics agree |
@@ -226,14 +266,14 @@ dist/WattMeter.app/Contents/MacOS/WattMeter --selftest   # sample for 3.5 s and 
 dist/WattMeter.app/Contents/MacOS/WattMeter --diag       # verify the status item exists
 dist/WattMeter.app/Contents/MacOS/WattMeter --system     # chip / OS / uptime, memory, network
 dist/WattMeter.app/Contents/MacOS/WattMeter --ssd        # SSD SMART: health, lifetime read/write
-dist/WattMeter.app/Contents/MacOS/WattMeter --disk       # disk throughput + volume capacity
+dist/WattMeter.app/Contents/MacOS/WattMeter --disk       # every physical disk + every mounted volume (USB / network included)
 dist/WattMeter.app/Contents/MacOS/WattMeter --battery    # battery machine diagnostic (+ capacity / cycles)
 dist/WattMeter.app/Contents/MacOS/WattMeter --panel-test # show the real popover, collapse/expand it, print sizes
 dist/WattMeter.app/Contents/MacOS/WattMeter --login-item status   # launch-at-login state
 dist/WattMeter.app/Contents/MacOS/WattMeter --login-item enable   # register (disable to undo)
 ```
 
-The snapshot helper also takes `--lang zh|en`, `--state charging|battery|hybrid|ac|nochip|desktop`,
+The snapshot helper also takes `--lang zh|en`, `--state charging|battery|hybrid|ac|nochip|desktop|internal`,
 `--collapsed` (panel only), `--view dashboard|main|flow|about` and `--scale`.
 
 The DMG (created by `scripts/package-dmg.sh`) contains `WattMeter.app`, an `Applications` shortcut and an English install note (`INSTALL.txt`) with a short 简体中文 section: open it, drag the app to Applications, eject.
@@ -316,6 +356,7 @@ If `PSTR` / `PDTR` are missing on your model, the app falls back to `PowerTeleme
    CPU/DRAM counters (they stay at 0 unless an entitled sampler runs), so on macOS 27 those values
    may show “—”; macOS 26 and older work normally. GPU counters keep working.
 7. Temperature keys differ between models. The app discovers `Tp*` / `Tg*` / `TH0*` keys by enumerating SMC at launch, but some Macs simply do not expose a GPU or battery sensor (desktop Macs have no battery); those rows then show “—”.
+8. **External / network storage** is listed per mounted volume. USB bridges usually do not expose SMART (only the internal NVMe does), network shares show capacity / usage only (their traffic is in the Network card), and volumes are refreshed every 2 s in the background — an offline share keeps its last reading instead of blocking sampling. Unmounted external disks are not listed.
 
 ---
 

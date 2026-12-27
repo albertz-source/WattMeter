@@ -10,8 +10,8 @@ import CSystemPower
 public final class PowerReader {
     private let handle: OpaquePointer?
 
-    /// 磁盘计数器上一次的采样值（用来把累计字节数变成 MB/s）
-    private var lastDiskSample: (read: Double, write: Double, at: Date)?
+    /// 每块物理盘上一次的采样值（累计字节数 → 每秒速率）
+    private var lastDiskSamples: [String: (read: Double, write: Double, at: Date)] = [:]
     /// 静态系统信息（只读一次）：芯片名 / 机型 / macOS 版本
     private static let staticSystemInfo: (chip: String?, model: String?, os: String?) = {
         func sysctlString(_ name: String) -> String? {
@@ -29,8 +29,11 @@ public final class PowerReader {
                 os)
     }()
 
-    /// 启动卷容量缓存（statfs 不必每秒都做）
-    private var cachedVolume: (free: Double?, total: Double?, at: Date)?
+    /// 挂载卷缓存：卷枚举 + 容量（statfs 可能访问网络卷，放到后台刷新，避免卡住 1 Hz 采样）
+    private var volumeSnapshots: [VolumeSnapshot] = []
+    private var volumeSnapshotsAt = Date.distantPast
+    private var volumeRefreshing = false
+    private let volumeLock = NSLock()
     /// 每个网络接口上一次的采样值（累计字节数 → B/s）
     private var lastNetSamples: [String: (inBytes: Double, outBytes: Double, at: Date)] = [:]
 
@@ -265,37 +268,113 @@ public final class PowerReader {
             lastNetSamples = [:]
         }
 
-        // ── 磁盘 I/O：累计字节数 → 每秒速率 ──────────────────────────
+        // ── 物理磁盘：每块盘的累计字节数 → 每秒速率 ──────────────────
+        var physicalDisks: [PhysicalDisk] = []
         var diskReadRate: Double?
         var diskWriteRate: Double?
-        if raw.diskAvailable != 0 {
-            if let last = lastDiskSample {
-                let elapsed = now.timeIntervalSince(last.at)
-                if elapsed > 0.2, elapsed < 10 {
-                    // 计数器可能因磁盘插拔归零，负增量按 0 处理
-                    diskReadRate = max(0, raw.diskReadBytes - last.read) / elapsed
-                    diskWriteRate = max(0, raw.diskWriteBytes - last.write) / elapsed
+        let diskCapacity = Int(raw.physicalDiskCount)
+        if diskCapacity > 0 {
+            let maxDisks = Int(SP_MAX_DISKS)
+            let names = Self.stringArray(raw.diskBSD, count: maxDisks, width: 16)
+            let models = Self.stringArray(raw.diskModel, count: maxDisks, width: 64)
+            let vendors = Self.stringArray(raw.diskVendor, count: maxDisks, width: 32)
+            let interconnects = Self.stringArray(raw.diskInterconnect, count: maxDisks, width: 24)
+            let externals = Self.intArray(raw.diskIsExternal, count: maxDisks)
+            let sizes = Self.doubleArray(raw.diskSizeBytes, count: maxDisks)
+            let reads = Self.doubleArray(raw.diskReadBytesPerDisk, count: maxDisks)
+            let writes = Self.doubleArray(raw.diskWriteBytesPerDisk, count: maxDisks)
+
+            var nextSamples: [String: (read: Double, write: Double, at: Date)] = [:]
+            var sumRead = 0.0
+            var sumWrite = 0.0
+            var haveRead = false
+            var haveWrite = false
+            for index in 0..<min(diskCapacity, maxDisks) {
+                let bsd = names[index]
+                guard !bsd.isEmpty else { continue }
+                let readTotal = reads[index]
+                let writeTotal = writes[index]
+                var readRate: Double?
+                var writeRate: Double?
+                if let last = lastDiskSamples[bsd] {
+                    let elapsed = now.timeIntervalSince(last.at)
+                    if elapsed > 0.2, elapsed < 10 {
+                        // 计数器可能因磁盘插拔归零，负增量按 0 处理
+                        readRate = max(0, readTotal - last.read) / elapsed
+                        writeRate = max(0, writeTotal - last.write) / elapsed
+                    }
                 }
+                nextSamples[bsd] = (readTotal, writeTotal, now)
+                if let value = readRate { sumRead += value; haveRead = true }
+                if let value = writeRate { sumWrite += value; haveWrite = true }
+                physicalDisks.append(PhysicalDisk(
+                    bsdName: bsd,
+                    model: models[index].isEmpty ? nil : models[index],
+                    vendor: vendors[index].isEmpty ? nil : vendors[index],
+                    interconnect: interconnects[index].isEmpty ? nil : interconnects[index],
+                    isExternal: externals[index] != 0,
+                    sizeBytes: sizes[index],
+                    readBytesPerSec: readRate,
+                    writeBytesPerSec: writeRate,
+                    readBytesTotal: readTotal > 0 ? readTotal : nil,
+                    writeBytesTotal: writeTotal > 0 ? writeTotal : nil
+                ))
             }
-            lastDiskSample = (raw.diskReadBytes, raw.diskWriteBytes, now)
+            lastDiskSamples = nextSamples
+            diskReadRate = haveRead ? sumRead : nil
+            diskWriteRate = haveWrite ? sumWrite : nil
         } else {
-            lastDiskSample = nil
+            lastDiskSamples = [:]
         }
         let diskReadTotal: Double? = raw.diskAvailable != 0 ? raw.diskReadBytes : nil
         let diskWriteTotal: Double? = raw.diskAvailable != 0 ? raw.diskWriteBytes : nil
 
-        // 启动卷容量（5 秒缓存）
-        var volumeFree: Double?
-        var volumeTotal: Double?
-        if let cached = cachedVolume, now.timeIntervalSince(cached.at) < 5 {
-            volumeFree = cached.free
-            volumeTotal = cached.total
-        } else {
-            let values = Self.volumeCapacity()
-            volumeFree = values.free
-            volumeTotal = values.total
-            cachedVolume = (values.free, values.total, now)
+        // ── 已挂载的卷：启动卷 / 外接 USB 盘 / 网络共享 ─────────────
+        refreshVolumesIfNeeded(now: now)
+        let diskByBSD = Dictionary(uniqueKeysWithValues: physicalDisks.map { ($0.bsdName, $0) })
+        var storageVolumes: [StorageVolume] = []
+        for snapshot in currentVolumeSnapshots() {
+            let disk = snapshot.deviceBSD.flatMap { diskByBSD[$0] }
+            let kind: StorageKind
+            if snapshot.isNetwork {
+                kind = .network
+            } else if let disk {
+                kind = disk.isExternal ? .externalDisk : .internalDisk
+            } else {
+                kind = snapshot.isInternal ? .internalDisk : .other
+            }
+            storageVolumes.append(StorageVolume(
+                id: snapshot.mountPoint,
+                name: snapshot.name,
+                mountPoint: snapshot.mountPoint,
+                kind: kind,
+                fileSystem: snapshot.fileSystem,
+                deviceBSD: snapshot.deviceBSD,
+                remotePath: snapshot.remotePath,
+                freeBytes: snapshot.freeBytes,
+                totalBytes: snapshot.totalBytes,
+                readBytesPerSec: disk?.readBytesPerSec,
+                writeBytesPerSec: disk?.writeBytesPerSec,
+                readBytesTotal: disk?.readBytesTotal,
+                writeBytesTotal: disk?.writeBytesTotal
+            ))
         }
+        storageVolumes.sort { a, b in
+            let order: (StorageKind) -> Int = { kind in
+                switch kind {
+                case .internalDisk: return 0
+                case .externalDisk: return 1
+                case .network: return 2
+                case .other: return 3
+                }
+            }
+            if order(a.kind) != order(b.kind) { return order(a.kind) < order(b.kind) }
+            if (a.mountPoint == "/") != (b.mountPoint == "/") { return a.mountPoint == "/" }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        let boot = storageVolumes.first { $0.mountPoint == "/" } ?? storageVolumes.first
+        let volumeFree: Double? = boot?.freeBytes
+        let volumeTotal: Double? = boot?.totalBytes
 
         return PowerReading(
             systemPowerW: systemW,
@@ -366,7 +445,9 @@ public final class PowerReader {
             ssdUnsafeShutdowns: raw.ssdSmartAvailable != 0 ? Int(raw.ssdUnsafeShutdowns) : nil,
             ssdNvmeTempC: raw.ssdSmartAvailable != 0 && raw.ssdNvmeTempC > -20 && raw.ssdNvmeTempC < 120
                 ? raw.ssdNvmeTempC : nil,
-            diskCount: raw.diskAvailable != 0 ? Int(raw.diskCount) : nil,
+            storageVolumes: storageVolumes,
+            physicalDisks: physicalDisks,
+            diskCount: physicalDisks.isEmpty ? (raw.diskAvailable != 0 ? Int(raw.diskCount) : nil) : physicalDisks.count,
             diskReadBytesPerSec: diskReadRate,
             diskWriteBytesPerSec: diskWriteRate,
             diskReadBytesTotal: diskReadTotal,
@@ -389,20 +470,186 @@ public final class PowerReader {
         )
     }
 
-    /// 启动卷可用 / 总容量（字节）
-    private static func volumeCapacity() -> (free: Double?, total: Double?) {
-        let url = URL(fileURLWithPath: "/")
-        guard let values = try? url.resourceValues(forKeys: [
-            .volumeTotalCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey,
-        ]) else {
-            return (nil, nil)
-        }
-        let total = values.volumeTotalCapacity.map(Double.init)
-        let free = values.volumeAvailableCapacityForImportantUsage.map(Double.init)
-        return (free, total)
+    // MARK: - 挂载卷（内置 / 外接 USB / 网络共享）
+
+    /// 卷枚举时缓存的原始信息（不含实时速率）
+    private struct VolumeSnapshot {
+        let name: String
+        let mountPoint: String
+        let isNetwork: Bool
+        let isInternal: Bool
+        let fileSystem: String
+        let deviceBSD: String?
+        let remotePath: String?
+        let freeBytes: Double
+        let totalBytes: Double
     }
 
+    /// 首次调用同步枚举；之后每 2 秒在后台刷新一次，避免网络卷 statfs 阻塞 1 Hz 采样。
+    private func refreshVolumesIfNeeded(now: Date) {
+        var needSync = false
+        var shouldRefresh = false
+        volumeLock.lock()
+        if volumeSnapshots.isEmpty {
+            needSync = true
+        } else if now.timeIntervalSince(volumeSnapshotsAt) > 2, !volumeRefreshing {
+            volumeRefreshing = true
+            shouldRefresh = true
+        }
+        volumeLock.unlock()
+
+        if needSync {
+            let snapshots = Self.enumerateVolumes()
+            volumeLock.lock()
+            volumeSnapshots = snapshots
+            volumeSnapshotsAt = now
+            volumeRefreshing = false
+            volumeLock.unlock()
+        } else if shouldRefresh {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let snapshots = Self.enumerateVolumes()
+                guard let self else { return }
+                self.volumeLock.lock()
+                self.volumeSnapshots = snapshots
+                self.volumeSnapshotsAt = Date()
+                self.volumeRefreshing = false
+                self.volumeLock.unlock()
+            }
+        }
+    }
+
+    private func currentVolumeSnapshots() -> [VolumeSnapshot] {
+        volumeLock.lock()
+        let copy = volumeSnapshots
+        volumeLock.unlock()
+        return copy
+    }
+
+    private static func cString<T>(_ tuple: inout T, capacity: Int) -> String {
+        withUnsafePointer(to: &tuple) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { String(cString: $0) }
+        }
+    }
+
+    private static func isNetworkFileSystem(_ type: String) -> Bool {
+        switch type {
+        case "smbfs", "cifs", "nfs", "afpfs", "webdav", "ftp", "osxfuse", "macfuse":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 把 "/dev/disk3s1s1" / "/dev/disk4s1" 解析成物理盘 BSD 名（disk0 / disk4）
+    private static func resolvePhysicalDisk(_ mountFrom: String) -> String? {
+        guard mountFrom.hasPrefix("/dev/") else { return nil }
+        var buffer = [CChar](repeating: 0, count: 32)
+        let ok = mountFrom.withCString { sp_resolve_physical_disk($0, &buffer, 32) }
+        guard ok != 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    /// 网络卷的远端地址：去掉用户名，保留协议 + 主机 + 共享名
+    private static func normalizeRemote(_ from: String, fileSystem: String, remount: String?) -> String? {
+        var raw = remount ?? from
+        if raw.hasPrefix("//") {
+            let scheme: String
+            switch fileSystem.lowercased() {
+            case "smbfs", "cifs": scheme = "smb"
+            case "afpfs": scheme = "afp"
+            case "nfs": scheme = "nfs"
+            default: scheme = fileSystem.lowercased().replacingOccurrences(of: "fs", with: "")
+            }
+            var rest = String(raw.dropFirst(2))
+            if let at = rest.firstIndex(of: "@"), !rest[..<at].contains("/") {
+                rest = String(rest[rest.index(after: at)...])
+            }
+            raw = scheme + "://" + rest
+        }
+        // scheme://user@host/path → scheme://host/path
+        if let separator = raw.range(of: "://") {
+            let after = raw[separator.upperBound...]
+            if let at = after.firstIndex(of: "@"), !after[..<at].contains("/") {
+                raw = String(raw[..<separator.upperBound]) + after[after.index(after: at)...]
+            }
+        }
+        return raw.isEmpty ? nil : raw
+    }
+
+    /// 枚举所有用户可见的已挂载卷（跳过 /System/Volumes 等隐藏卷）
+    private static func enumerateVolumes() -> [VolumeSnapshot] {
+        let keys: [URLResourceKey] = [
+            .volumeNameKey,
+            .volumeIsLocalKey,
+            .volumeIsInternalKey,
+            .volumeURLForRemountingKey,
+        ]
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: keys,
+            options: [.skipHiddenVolumes]
+        ) ?? []
+
+        var result: [VolumeSnapshot] = []
+        for url in urls {
+            let path = url.path
+            var st = statfs()
+            guard statfs(path, &st) == 0 else { continue }
+            let blockSize = Double(st.f_bsize)
+            let total = Double(st.f_blocks) * blockSize
+            let free = Double(st.f_bavail) * blockSize
+            guard total > 0, free >= 0 else { continue }
+
+            let fsType = cString(&st.f_fstypename, capacity: 16).lowercased()
+            let mountFrom = cString(&st.f_mntfromname, capacity: 1024)
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            let isNetwork = (values?.volumeIsLocal == false)
+                || isNetworkFileSystem(fsType)
+                || mountFrom.hasPrefix("//")
+                || mountFrom.hasPrefix("smb://")
+                || mountFrom.hasPrefix("nfs://")
+                || mountFrom.hasPrefix("afp://")
+
+            let name = values?.volumeName
+                ?? (path == "/" ? "Macintosh HD" : url.lastPathComponent)
+            let remote = isNetwork
+                ? normalizeRemote(mountFrom, fileSystem: fsType,
+                                  remount: values?.volumeURLForRemounting?.absoluteString)
+                : nil
+            let deviceBSD = isNetwork ? nil : resolvePhysicalDisk(mountFrom)
+            result.append(VolumeSnapshot(
+                name: name,
+                mountPoint: path,
+                isNetwork: isNetwork,
+                isInternal: values?.volumeIsInternal ?? (path == "/"),
+                fileSystem: friendlyFileSystem(fsType),
+                deviceBSD: deviceBSD,
+                remotePath: remote,
+                freeBytes: free,
+                totalBytes: total
+            ))
+        }
+        return result
+    }
+
+    private static func friendlyFileSystem(_ type: String) -> String {
+        switch type {
+        case "apfs": return "APFS"
+        case "hfs": return "HFS+"
+        case "exfat": return "ExFAT"
+        case "msdos", "fat32": return "FAT32"
+        case "ntfs": return "NTFS"
+        case "ufs": return "UFS"
+        case "smbfs", "cifs": return "SMB"
+        case "nfs": return "NFS"
+        case "afpfs": return "AFP"
+        case "webdav": return "WebDAV"
+        case "devfs": return "devfs"
+        case "autofs": return "autofs"
+        default: return type.uppercased()
+        }
+    }
+
+    /// 供电源分流结果。
     /// 供电源分流结果。
     public struct PowerSplit: Sendable, Equatable {
         public let adapterToLoad: Double

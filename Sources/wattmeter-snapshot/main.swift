@@ -80,6 +80,7 @@ MainActor.assumeIsolated {
     let store = PowerStore()
     let endPhase: Double?
     var includeBattery = true
+    var includeRemovableStorage = true
     switch stateName {
     case "battery":  endPhase = 30   // 电池放电
     case "charging": endPhase = 70   // 接电源 + 充电
@@ -87,11 +88,13 @@ MainActor.assumeIsolated {
     case "hybrid":   endPhase = 50   // 45W 适配器 + 高负载 → 电池补足
     case "nochip":   endPhase = 90   // 预览「拿不到芯片分项」时的布局
     case "desktop":  endPhase = 90; includeBattery = false   // 无电池台式机
+    case "internal": endPhase = 70; includeRemovableStorage = false   // 只有启动卷（无外接盘 / 网络卷）
     default:         endPhase = nil
     }
     store.loadPreview(samples: DemoGenerator.history(seconds: 300, endPhase: endPhase,
                                                      includeChips: stateName != "nochip",
-                                                     includeBattery: includeBattery))
+                                                     includeBattery: includeBattery,
+                                                     includeRemovableStorage: includeRemovableStorage))
 
     let content: AnyView
     if viewName == "main" {

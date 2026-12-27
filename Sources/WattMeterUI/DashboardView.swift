@@ -52,11 +52,6 @@ public struct DashboardView: View {
         }
         .padding(14)
         .frame(width: 400)
-        // 各状态内容高度略有差异（电池 891.5 / 无芯片 904 / 充电 917.5）；
-        // 统一补到实测高度，避免弹窗底部出现高度不一的空隙。
-        .frame(minHeight: expanded ? PanelUIState.expandedContentHeight
-                                   : PanelUIState.collapsedContentHeight,
-               alignment: .top)
         .background(PanelBackground())
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
@@ -408,9 +403,6 @@ public struct DashboardView: View {
             if let r = latest {
                 DetailGroup(spacing: 2.5) {
                     DetailRow(L("芯片"), r.chipAndModelText, fontSize: 9)
-                    if let chips = chipBreakdownText(r) {
-                        DetailRow(L("芯片分项"), chips, fontSize: 9)
-                    }
                     if let memory = memoryRowText(r) {
                         DetailRow(L("内存"), memory, fontSize: 9)
                     }
@@ -419,6 +411,12 @@ public struct DashboardView: View {
                     }
                     if let disk = diskRowText(r) {
                         DetailRow(L("磁盘"), disk, fontSize: 9)
+                    }
+                    if let external = externalRowText(r) {
+                        DetailRow(L("外接"), external, fontSize: 9)
+                    }
+                    if let network = networkRowText(r) {
+                        DetailRow(L("网络"), network, fontSize: 9)
                     }
                     if let temps = temperatureRowText(r) {
                         DetailRow(L("温度"), temps, fontSize: 9)
@@ -439,17 +437,6 @@ public struct DashboardView: View {
                 }
             }
         }
-    }
-
-    private func chipBreakdownText(_ r: PowerReading) -> String? {
-        let items: [(String, Double?)] = [
-            ("CPU", r.cpuPowerW), ("GPU", r.gpuPowerW),
-            ("ANE", r.anePowerW), ("DRAM", r.dramPowerW),
-        ]
-        let parts = items.compactMap { name, value in
-            value.map { "\(name) \(PowerFormat.watts($0)) W" }
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func memoryRowText(_ r: PowerReading) -> String? {
@@ -476,19 +463,39 @@ public struct DashboardView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// 启动卷：可用 / 总量 + 该盘实时读写
     private func diskRowText(_ r: PowerReading) -> String? {
+        let boot = r.bootVolume
+        let free = boot?.freeBytes ?? r.diskFreeBytes
+        let total = boot?.totalBytes ?? r.diskTotalBytes
+        guard let free else { return nil }
         var parts: [String] = []
-        if let free = r.diskFreeBytes {
-            let total = r.diskTotalBytes.flatMap { $0 > 0 ? " / " + ByteFormat.size($0) : nil } ?? ""
-            parts.append(capFirst(L("可用")) + " " + ByteFormat.size(free) + total)
+        if let total, total > 0 {
+            parts.append(capFirst(L("可用")) + " " + ByteFormat.size(free) + " / " + ByteFormat.size(total))
+        } else {
+            parts.append(capFirst(L("可用")) + " " + ByteFormat.size(free))
         }
-        if r.diskReadBytesPerSec != nil {
-            parts.append(L("读取") + " " + r.diskReadText)
-        }
-        if r.diskWriteBytesPerSec != nil {
-            parts.append(L("写入") + " " + r.diskWriteText)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        let read = boot?.readBytesPerSec ?? r.diskReadBytesPerSec
+        let write = boot?.writeBytesPerSec ?? r.diskWriteBytesPerSec
+        if read != nil { parts.append(L("读取") + " " + ByteFormat.rate(read)) }
+        if write != nil { parts.append(L("写入") + " " + ByteFormat.rate(write)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 外接 USB / Thunderbolt 盘：每块盘的卷名 + 可用空间
+    private func externalRowText(_ r: PowerReading) -> String? {
+        guard !r.externalVolumes.isEmpty else { return nil }
+        return r.externalVolumes
+            .map { "\($0.name) \($0.freeText) \(L("可用"))" }
+            .joined(separator: " · ")
+    }
+
+    /// 网络挂载卷：卷名 + 可用空间 + 协议
+    private func networkRowText(_ r: PowerReading) -> String? {
+        guard !r.networkVolumes.isEmpty else { return nil }
+        return r.networkVolumes
+            .map { "\($0.name) \($0.freeText) \(L("可用")) · \($0.fileSystem)" }
+            .joined(separator: " · ")
     }
 
     private func temperatureRowText(_ r: PowerReading) -> String? {

@@ -14,8 +14,8 @@ import WattMeterCore
 public enum AppInfo {
     /// 离屏预览工具（wattmeter-snapshot）没有 Info.plist，用这个兜底。
     /// 发版时与 Resources/Info.plist 同步。
-    public static let fallbackVersion = "2.0.0"
-    public static let fallbackBuild = "15"
+    public static let fallbackVersion = "2.1.0"
+    public static let fallbackBuild = "16"
 
     public static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -35,11 +35,6 @@ public final class PanelUIState: ObservableObject {
     public static let shared = PanelUIState()
 
     private static let defaultsKey = "wattmeter.panel.detailsExpanded"
-
-    /// 面板在「展开 / 收起详细参数」两种状态下的实测内容高度（wattmeter-snapshot 校准）。
-    /// DashboardView 用它补齐较矮状态的底部留白，AppDelegate 用它设置弹窗高度。
-    public static let expandedContentHeight: CGFloat = 918
-    public static let collapsedContentHeight: CGFloat = 613
 
     @Published public var detailsExpanded: Bool {
         didSet {

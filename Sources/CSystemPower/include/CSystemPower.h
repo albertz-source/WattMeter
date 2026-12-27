@@ -18,6 +18,9 @@
 /* 最多跟踪的网络接口数（en0 / en1 …） */
 #define SP_MAX_NET_IFACES 8
 
+/* 最多跟踪的物理磁盘数（内置 + 外接 USB / Thunderbolt） */
+#define SP_MAX_DISKS 8
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -125,10 +128,24 @@ typedef struct SPReading {
     /* ---- 磁盘 I/O（IOBlockStorageDriver.Statistics，累计字节数） ---- */
     int32_t diskAvailable;
     int32_t diskCount;       /* 参与统计的物理磁盘数量 */
-    double  diskReadBytes;   /* 开机以来累计读取字节数 */
+    double  diskReadBytes;   /* 开机以来累计读取字节数（所有物理盘合计） */
     double  diskWriteBytes;  /* 开机以来累计写入字节数 */
     double  diskReadOps;
     double  diskWriteOps;
+
+    /* ---- 每块物理磁盘（内置 + 外接 USB / Thunderbolt；磁盘映像不计入） ---- */
+    int32_t physicalDiskCount;
+    char    diskBSD[SP_MAX_DISKS][16];          // disk0 / disk4 …
+    char    diskModel[SP_MAX_DISKS][64];        // APPLE SSD AP0256Z / RTL9210B-CG
+    char    diskVendor[SP_MAX_DISKS][32];       // Apple / Realtek
+    char    diskInterconnect[SP_MAX_DISKS][24]; // Apple Fabric / USB / Thunderbolt
+    int32_t diskIsExternal[SP_MAX_DISKS];       // 1 = 外接
+    int32_t diskIsRemovable[SP_MAX_DISKS];      // 1 = 可移除介质
+    double  diskSizeBytes[SP_MAX_DISKS];        // 整盘容量
+    double  diskReadBytesPerDisk[SP_MAX_DISKS];
+    double  diskWriteBytesPerDisk[SP_MAX_DISKS];
+    double  diskReadOpsPerDisk[SP_MAX_DISKS];
+    double  diskWriteOpsPerDisk[SP_MAX_DISKS];
 
     /* ---- 温度（°C，读不到为 NaN） ---- */
     double  cpuTempC;      // Tp* 集群传感器取最大；Intel 回退 TC0P/TC0D
@@ -185,6 +202,10 @@ int32_t sp_reader_dump_energy_channels(SPReader *reader, char *buffer, int32_t s
 
 /* 把 AppleSmartBattery 里与容量 / 循环 / 健康相关的键值写成文本（诊断用） */
 int32_t sp_reader_dump_battery_keys(char *buffer, int32_t size);
+
+/* 把挂载卷的设备（如 "/dev/disk3s1s1"、"disk4s1"）解析成物理整盘 BSD 名（disk0 / disk4）。
+   网络卷或解析失败返回 0。 */
+int32_t sp_resolve_physical_disk(const char *device, char *out, int32_t len);
 
 #ifdef __cplusplus
 }

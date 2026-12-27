@@ -35,6 +35,8 @@ shot "panel battery (en)"      "$OUT/preview-panel-battery.png"      --view dash
 shot "panel hybrid (en)"       "$OUT/preview-panel-hybrid.png"       --view dashboard --state hybrid   --lang en --width 400 --scale "$SCALE"
 shot "panel collapsed (en)"    "$OUT/preview-panel-collapsed.png"    --view dashboard --state charging --lang en --width 400 --scale "$SCALE" --collapsed
 shot "panel desktop (en)"      "$OUT/preview-panel-desktop.png"      --view dashboard --state desktop  --lang en --width 400 --scale "$SCALE"
+shot "panel internal (en)"     "$OUT/preview-panel-internal.png"     --view dashboard --state internal --lang en --width 400 --scale "$SCALE"
+shot "panel internal (zh)"     "$OUT/preview-panel-internal-zh.png"  --view dashboard --state internal --lang zh --width 400 --scale "$SCALE"
 shot "main window (en)"        "$OUT/preview-window.png"             --view main --state charging --lang en --width 1020 --scale "$SCALE"
 shot "panel (zh)"              "$OUT/preview-panel-zh.png"           --view dashboard --state charging --lang zh --width 400 --scale "$SCALE"
 shot "panel battery (zh)"      "$OUT/preview-panel-battery-zh.png"   --view dashboard --state battery  --lang zh --width 400 --scale "$SCALE"
@@ -44,7 +46,7 @@ shot "about (en)"              "$OUT/preview-about.png"              --view abou
 shot "about (zh)"              "$OUT/preview-about-zh.png"           --view about --lang zh --width 420 --scale "$SCALE"
 
 echo "==> 状态检查图（${EXTRA}）"
-for state in charging battery hybrid ac nochip desktop; do
+for state in charging battery hybrid ac nochip desktop internal; do
     for lang in zh en; do
         shot "dashboard/$state/$lang" "$EXTRA/panel-$state-$lang.png" --view dashboard --state "$state" --lang "$lang" --width 400 --scale 1
     done

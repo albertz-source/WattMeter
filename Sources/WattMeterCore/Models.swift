@@ -15,6 +15,140 @@ public enum PowerDataSource: String, Sendable {
     }
 }
 
+/// 存储卷类型：内置磁盘 / 外接 USB 盘 / 网络共享
+public enum StorageKind: String, Hashable, Sendable {
+    case internalDisk
+    case externalDisk
+    case network
+    case other
+
+    /// 界面图标（SF Symbol）
+    public var icon: String {
+        switch self {
+        case .internalDisk: return "internaldrive"
+        case .externalDisk: return "externaldrive"
+        case .network: return "network"
+        case .other: return "externaldrive"
+        }
+    }
+
+    /// 中文标签（界面用 L(kind.label) 取英文）
+    public var label: String {
+        switch self {
+        case .internalDisk: return "内置"
+        case .externalDisk: return "外接"
+        case .network: return "网络"
+        case .other: return "其他"
+        }
+    }
+
+    public var isNetwork: Bool { self == .network }
+}
+
+/// 一个已挂载的卷：启动卷、插入的 USB 盘、网络共享都算。
+public struct StorageVolume: Identifiable, Hashable, Sendable {
+    public let id: String            // 挂载点（唯一）
+    public let name: String          // 卷名：Macintosh HD / 1T / 未命名1 / mydata
+    public let mountPoint: String
+    public let kind: StorageKind
+    public let fileSystem: String    // APFS / ExFAT / SMB / NFS …
+    public let deviceBSD: String?    // 物理盘：disk0 / disk4 …（网络卷为 nil）
+    public let remotePath: String?   // 网络卷的远端地址：smb://192.168.100.2/mydata
+    public let freeBytes: Double
+    public let totalBytes: Double
+    public let readBytesPerSec: Double?
+    public let writeBytesPerSec: Double?
+    public let readBytesTotal: Double?
+    public let writeBytesTotal: Double?
+
+    public init(id: String, name: String, mountPoint: String, kind: StorageKind,
+                fileSystem: String, deviceBSD: String?, remotePath: String?,
+                freeBytes: Double, totalBytes: Double,
+                readBytesPerSec: Double?, writeBytesPerSec: Double?,
+                readBytesTotal: Double?, writeBytesTotal: Double?) {
+        self.id = id
+        self.name = name
+        self.mountPoint = mountPoint
+        self.kind = kind
+        self.fileSystem = fileSystem
+        self.deviceBSD = deviceBSD
+        self.remotePath = remotePath
+        self.freeBytes = freeBytes
+        self.totalBytes = totalBytes
+        self.readBytesPerSec = readBytesPerSec
+        self.writeBytesPerSec = writeBytesPerSec
+        self.readBytesTotal = readBytesTotal
+        self.writeBytesTotal = writeBytesTotal
+    }
+
+    public var usedShare: Double? {
+        guard totalBytes > 0 else { return nil }
+        return max(0, min(1, 1 - freeBytes / totalBytes))
+    }
+
+    public var usedPercentText: String {
+        guard let share = usedShare else { return "—" }
+        return String(format: "%.0f%%", share * 100)
+    }
+
+    public var freeText: String { ByteFormat.size(freeBytes) }
+    public var totalText: String { ByteFormat.size(totalBytes) }
+    /// 例如「38.7 GB / 228.0 GB」
+    public var capacityText: String { freeText + " / " + totalText }
+    public var readText: String { ByteFormat.rate(readBytesPerSec) }
+    public var writeText: String { ByteFormat.rate(writeBytesPerSec) }
+    public var isLocal: Bool { kind != .network }
+}
+
+/// 一块物理磁盘（内置 NVMe、插入的 USB / Thunderbolt 硬盘……）
+public struct PhysicalDisk: Identifiable, Hashable, Sendable {
+    public let id: String            // BSD 名，如 disk0 / disk4
+    public let bsdName: String
+    public let model: String?
+    public let vendor: String?
+    public let interconnect: String? // Apple Fabric / USB / Thunderbolt
+    public let isExternal: Bool
+    public let sizeBytes: Double
+    public let readBytesPerSec: Double?
+    public let writeBytesPerSec: Double?
+    public let readBytesTotal: Double?
+    public let writeBytesTotal: Double?
+
+    public init(bsdName: String, model: String?, vendor: String?, interconnect: String?,
+                isExternal: Bool, sizeBytes: Double,
+                readBytesPerSec: Double?, writeBytesPerSec: Double?,
+                readBytesTotal: Double?, writeBytesTotal: Double?) {
+        self.id = bsdName
+        self.bsdName = bsdName
+        self.model = model
+        self.vendor = vendor
+        self.interconnect = interconnect
+        self.isExternal = isExternal
+        self.sizeBytes = sizeBytes
+        self.readBytesPerSec = readBytesPerSec
+        self.writeBytesPerSec = writeBytesPerSec
+        self.readBytesTotal = readBytesTotal
+        self.writeBytesTotal = writeBytesTotal
+    }
+
+    /// 型号（缺失时回退 BSD 名）
+    public var displayModel: String {
+        if let model, !model.isEmpty { return model }
+        return bsdName
+    }
+
+    public var sizeText: String { ByteFormat.size(sizeBytes) }
+    public var readText: String { ByteFormat.rate(readBytesPerSec) }
+    public var writeText: String { ByteFormat.rate(writeBytesPerSec) }
+    /// 例如「disk4 · USB」
+    public var shortName: String {
+        if let interconnect, !interconnect.isEmpty {
+            return bsdName + " · " + interconnect
+        }
+        return bsdName
+    }
+}
+
 /// 一次采样得到的功率快照。
 ///
 /// 约定：
@@ -125,6 +259,10 @@ public struct PowerReading: Identifiable, Sendable {
     public let ssdPowerCycles: Int?
     public let ssdUnsafeShutdowns: Int?
     public let ssdNvmeTempC: Double?
+
+    // 存储：已挂载的卷（启动卷 / 外接 USB 盘 / 网络共享）与物理磁盘
+    public let storageVolumes: [StorageVolume]
+    public let physicalDisks: [PhysicalDisk]
 
     // 磁盘 I/O（IOBlockStorageDriver 累计字节数的每秒增量）与容量
     public let diskCount: Int?
@@ -314,8 +452,41 @@ public struct PowerReading: Identifiable, Sendable {
 
     /// 磁盘已用比例 0...1
     public var diskUsedShare: Double? {
+        if let boot = bootVolume, let share = boot.usedShare { return share }
         guard let total = diskTotalBytes, total > 0, let free = diskFreeBytes else { return nil }
         return max(0, min(1, 1 - free / total))
+    }
+
+    // MARK: - 存储卷 / 物理磁盘
+
+    public var bootVolume: StorageVolume? {
+        storageVolumes.first { $0.mountPoint == "/" } ?? storageVolumes.first
+    }
+
+    public var externalVolumes: [StorageVolume] {
+        storageVolumes.filter { $0.kind == .externalDisk }
+    }
+
+    public var networkVolumes: [StorageVolume] {
+        storageVolumes.filter { $0.kind == .network }
+    }
+
+    /// 除启动卷以外、值得展示的其他本地卷（外接盘 + 其他内置卷）
+    public var otherLocalVolumes: [StorageVolume] {
+        storageVolumes.filter { $0.mountPoint != "/" && $0.isLocal }
+    }
+
+    public var hasExternalVolumes: Bool { !externalVolumes.isEmpty }
+    public var hasNetworkVolumes: Bool { !networkVolumes.isEmpty }
+
+    /// 外接盘合计可用空间
+    public var externalFreeBytes: Double {
+        externalVolumes.reduce(0) { $0 + $1.freeBytes }
+    }
+
+    /// 网络卷合计可用空间
+    public var networkFreeBytes: Double {
+        networkVolumes.reduce(0) { $0 + $1.freeBytes }
     }
 
     /// 电池健康度（满充容量 / 设计容量），0–130%，读不到为 nil
@@ -439,6 +610,8 @@ public struct PowerReading: Identifiable, Sendable {
         ssdPowerCycles: Int? = nil,
         ssdUnsafeShutdowns: Int? = nil,
         ssdNvmeTempC: Double? = nil,
+        storageVolumes: [StorageVolume] = [],
+        physicalDisks: [PhysicalDisk] = [],
         diskCount: Int? = nil,
         diskReadBytesPerSec: Double? = nil,
         diskWriteBytesPerSec: Double? = nil,
@@ -519,6 +692,8 @@ public struct PowerReading: Identifiable, Sendable {
         self.ssdPowerCycles = ssdPowerCycles
         self.ssdUnsafeShutdowns = ssdUnsafeShutdowns
         self.ssdNvmeTempC = ssdNvmeTempC
+        self.storageVolumes = storageVolumes
+        self.physicalDisks = physicalDisks
         self.diskCount = diskCount
         self.diskReadBytesPerSec = diskReadBytesPerSec
         self.diskWriteBytesPerSec = diskWriteBytesPerSec

@@ -127,6 +127,7 @@ public struct AboutView: View {
             Button {
                 let text = "WattMeter v\(AppInfo.version) (\(AppInfo.build))\n" + Diagnostics.battery()
                     + "\n\n" + Diagnostics.systemResources()
+                    + "\n\n" + Diagnostics.disk()
                     + "\n\n" + Diagnostics.ssd()
                     + "\n\n" + Diagnostics.fans()
                 let pasteboard = NSPasteboard.general
