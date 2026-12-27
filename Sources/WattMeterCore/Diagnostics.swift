@@ -56,7 +56,8 @@ public enum Diagnostics {
         _ = reader.read()                 // 第一次建立速率基线
         usleep(1_000_000)
         guard let r = reader.read() else { return "读取失败：没有可用数据" }
-        var lines: [String] = ["== 内存 / 网络（1 秒窗口） =="]
+        var lines: [String] = ["== 硬件与系统 / 内存 / 网络（1 秒窗口） =="]
+        lines.append("芯片: \(r.chipAndModelText)   系统: \(r.osVersion ?? "—")   运行: \(r.uptimeText)")
         lines.append("内存: \(r.memoryText)  使用率 \(r.memoryUsedPercentText)")
         func gb(_ v: Double?) -> String {
             guard let v, v.isFinite else { return "—" }

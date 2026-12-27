@@ -1,16 +1,18 @@
 #!/bin/bash
 #
 # 不依赖 Xcode / SwiftPM 的构建脚本：
-#   用 clang + swiftc 交叉编译 arm64 与 x86_64，再用 lipo 合成通用二进制。
+#   用 clang + swiftc 直接编译 Apple Silicon（arm64）二进制。
+#   （2.0 起只发布 arm64，Intel Mac 不再支持）
 #
 # 部署目标必须显式指定：否则二进制会把「构建机的系统版本」写成最低要求，
 # 旧版本 macOS 会直接拒绝启动（“不能与此版本的 macOS 配合使用”）。
 #
 # 用法：
-#   ./scripts/build.sh                  # release，通用二进制，最低 macOS 13.0
+#   ./scripts/build.sh                  # release，arm64，最低 macOS 13.0
 #   ./scripts/build.sh debug
 #   MIN_OS=14.0 ./scripts/build.sh      # 指定最低系统
-#   ARCHS="arm64" ./scripts/build.sh    # 只构建本机架构（更快）
+#   ARCHS="arm64 x86_64" ./scripts/build.sh   # 需要时手动构建通用二进制
+#   BUILD_ROOT=/tmp/b1 DIST_DIR=/tmp/d1 ./scripts/build.sh release  # 独立构建目录（并行构建用）
 #
 set -euo pipefail
 
@@ -18,7 +20,7 @@ cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 FLAVOR="${1:-release}"
 MIN_OS="${MIN_OS:-13.0}"
-ARCHS="${ARCHS:-arm64 x86_64}"
+ARCHS="${ARCHS:-arm64}"
 
 if [ "$FLAVOR" = "debug" ]; then
     OPT=(-Onone -g)
@@ -26,8 +28,12 @@ else
     OPT=(-O)
 fi
 
-BIN_ROOT="$ROOT/.build/bin"
-DIST="$ROOT/dist"
+BUILD_ROOT="${BUILD_ROOT:-$ROOT/.build}"
+DIST="${DIST_DIR:-$ROOT/dist}"
+# 子 shell 会 cd 到别的目录，这里统一转成绝对路径
+case "$BUILD_ROOT" in /*) ;; *) BUILD_ROOT="$ROOT/$BUILD_ROOT" ;; esac
+case "$DIST" in /*) ;; *) DIST="$ROOT/$DIST" ;; esac
+BIN_ROOT="$BUILD_ROOT/bin"
 BRIDGE="$ROOT/Sources/CSystemPower/include"
 PLUGIN_PATH="/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins"
 COMMON_FRAMEWORKS=(-framework IOKit -framework CoreFoundation)
@@ -41,11 +47,11 @@ mkdir -p "$BIN_ROOT" "$DIST"
 build_arch() {
     local ARCH="$1"
     local TARGET="$ARCH-apple-macos$MIN_OS"
-    local MC="$ROOT/.build/module-cache/$ARCH"
-    local OBJ="$ROOT/.build/obj/$ARCH"
-    local MOD="$ROOT/.build/mod/$ARCH"
+    local MC="$BUILD_ROOT/module-cache/$ARCH"
+    local OBJ="$BUILD_ROOT/obj/$ARCH"
+    local MOD="$BUILD_ROOT/mod/$ARCH"
     local BIN="$BIN_ROOT/$ARCH"
-    local CMOD="$ROOT/.build/cmodule/$ARCH"
+    local CMOD="$BUILD_ROOT/cmodule/$ARCH"
 
     mkdir -p "$MC" "$OBJ" "$MOD" "$BIN" "$CMOD/CSystemPower" \
              "$OBJ/core" "$OBJ/ui" "$OBJ/app" "$OBJ/probe" "$OBJ/snapshot"
@@ -128,15 +134,15 @@ EOF
 # 逐架构编译
 # ---------------------------------------------------------------------------
 echo "==> 目标：macOS $MIN_OS+，架构：$ARCHS"
-rm -rf "$ROOT/.build/obj"
+rm -rf "$BUILD_ROOT/obj"
 for ARCH in $ARCHS; do
     build_arch "$ARCH"
 done
 
 # ---------------------------------------------------------------------------
-# lipo 合成通用二进制
+# 合成产物（单架构时直接拷贝，多架构才 lipo）
 # ---------------------------------------------------------------------------
-echo "==> 合成通用二进制"
+echo "==> 合成产物（${ARCHS}）"
 lipo_merge() {
     local NAME="$1"
     local OUT="$2"

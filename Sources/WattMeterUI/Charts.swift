@@ -210,13 +210,17 @@ public struct PowerLineChart: View {
     }
 
     private static func rows(_ readings: [PowerReading]) -> [LineRow] {
+        // 无电池的台式机：整段时间里都没有电池净功率，就不画那条 0 W 的虚线
+        let hasBatterySeries = readings.contains { $0.batteryPowerW != nil }
         var rows: [LineRow] = []
         rows.reserveCapacity(readings.count * 2)
         for (index, reading) in readings.enumerated() {
             rows.append(LineRow(id: "\(index)-t", time: reading.timestamp,
                                 series: "整机功耗", watts: reading.totalW))
-            rows.append(LineRow(id: "\(index)-b", time: reading.timestamp,
-                                series: "电池净功率", watts: reading.batteryPowerW ?? 0))
+            if hasBatterySeries {
+                rows.append(LineRow(id: "\(index)-b", time: reading.timestamp,
+                                    series: "电池净功率", watts: reading.batteryPowerW ?? 0))
+            }
         }
         return rows
     }

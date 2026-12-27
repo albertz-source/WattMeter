@@ -88,6 +88,12 @@ public struct PowerReading: Identifiable, Sendable {
     public let fanMaxRPM: Double?
     public let fanTargetRPM: Double?
 
+    // 硬件与系统（静态信息 + 运行时间）
+    public let chipName: String?          // machdep.cpu.brand_string，例如 "Apple M2"
+    public let hardwareModel: String?     // hw.model，例如 "Mac14,3"
+    public let osVersion: String?         // "macOS 27.3.1"
+    public let uptimeSeconds: Double?     // 开机以来的秒数
+
     // 内存使用
     public let memoryTotalBytes: Double?
     public let memoryUsedBytes: Double?
@@ -190,6 +196,29 @@ public struct PowerReading: Identifiable, Sendable {
     public var fanStopped: Bool {
         guard let fanRPM else { return false }
         return fanRPM < 1 && (fanMinRPM ?? 0) > 0
+    }
+
+    /// 芯片 / 机型文案，例如「Apple M2 · Mac14,3」
+    public var chipAndModelText: String {
+        let parts = [chipName, hardwareModel].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
+    /// 开机时长（秒）
+    public var uptimeText: String {
+        guard let seconds = uptimeSeconds, seconds.isFinite, seconds >= 0 else { return "—" }
+        let total = Int(seconds)
+        let days = total / 86400
+        let hours = (total % 86400) / 3600
+        let minutes = (total % 3600) / 60
+        if LanguageBridge.isEnglish {
+            if days > 0 { return "\(days)d \(hours)h" }
+            if hours > 0 { return "\(hours)h \(minutes)m" }
+            return "\(minutes)m"
+        }
+        if days > 0 { return "\(days) 天 \(hours) 小时" }
+        if hours > 0 { return "\(hours) 小时 \(minutes) 分" }
+        return "\(minutes) 分钟"
     }
 
     // MARK: - 内存
@@ -382,6 +411,10 @@ public struct PowerReading: Identifiable, Sendable {
         fanMinRPM: Double? = nil,
         fanMaxRPM: Double? = nil,
         fanTargetRPM: Double? = nil,
+        chipName: String? = nil,
+        hardwareModel: String? = nil,
+        osVersion: String? = nil,
+        uptimeSeconds: Double? = nil,
         memoryTotalBytes: Double? = nil,
         memoryUsedBytes: Double? = nil,
         memoryAppBytes: Double? = nil,
@@ -458,6 +491,10 @@ public struct PowerReading: Identifiable, Sendable {
         self.fanTargetRPM = fanTargetRPM
         self.fanMinRPM = fanMinRPM
         self.fanMaxRPM = fanMaxRPM
+        self.chipName = chipName
+        self.hardwareModel = hardwareModel
+        self.osVersion = osVersion
+        self.uptimeSeconds = uptimeSeconds
         self.memoryTotalBytes = memoryTotalBytes
         self.memoryUsedBytes = memoryUsedBytes
         self.memoryAppBytes = memoryAppBytes
@@ -522,6 +559,11 @@ public struct NetworkInterface: Identifiable, Hashable {
     public var icon: String {
         isWiFi ? "wifi" : "cable.connector"
     }
+}
+
+/// Core 层需要跟随界面语言的少数文案（由 UI 层在语言变化时同步）
+public enum LanguageBridge {
+    public static var isEnglish = false
 }
 
 /// 小工具：统一功率格式化

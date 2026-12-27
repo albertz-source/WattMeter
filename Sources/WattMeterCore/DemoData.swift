@@ -12,13 +12,17 @@ public struct DemoGenerator {
     public let interval: TimeInterval
     /// 生成读数时是否包含芯片分项功率（用于预览「拿不到分项」的布局）
     public let includeChips: Bool
+    /// 是否模拟「有内置电池」；false 时模拟没有电池的台式机（Mac mini / Studio）
+    public let includeBattery: Bool
 
     public init(seed: UInt64 = 0x5EED_1234, interval: TimeInterval = 1.0,
-                startTick: Int = 0, includeChips: Bool = true) {
+                startTick: Int = 0, includeChips: Bool = true,
+                includeBattery: Bool = true) {
         self.rng = SeededRandom(seed: seed)
         self.interval = interval
         self.tick = startTick
         self.includeChips = includeChips
+        self.includeBattery = includeBattery
     }
 
     /// 生成下一帧演示读数
@@ -49,18 +53,22 @@ public struct DemoGenerator {
         let ripple = sin(t * 0.9) * 0.6
         let load = max(2.0, phase.load + noise + ripple)
 
+        // 台式机：始终接电，没有电池充放电
+        let hasBattery = includeBattery
+        let onAC = hasBattery ? phase.onAC : true
+
         // 适配器：65W；混合供电阶段换成 45W 适配器
-        let adapterLimit: Double = phase.hybrid ? 45.0 : 65.0
+        let adapterLimit: Double = (hasBattery && phase.hybrid) ? 45.0 : 65.0
         var adapterIn: Double
         var batteryPower: Double
-        var charging = phase.charging
+        var charging = hasBattery && phase.charging
 
-        if phase.onAC {
+        if onAC {
             if phase.hybrid {
                 adapterIn = min(load, adapterLimit)
                 batteryPower = -(load - adapterIn)
                 charging = false
-            } else if phase.charging {
+            } else if charging {
                 let chargeRate = 18.0 + sin(t * 0.4) * 3.0
                 adapterIn = load + chargeRate
                 batteryPower = chargeRate
@@ -77,7 +85,7 @@ public struct DemoGenerator {
         }
 
         let system = load
-        let adapterToLoad = phase.onAC ? min(adapterIn, load) : 0
+        let adapterToLoad = onAC ? min(adapterIn, load) : 0
         let batteryToLoad = max(0, load - adapterToLoad)
         let chargeW = max(0, adapterIn - load)
         let loss = adapterIn > 0 ? min(2.2, adapterIn * 0.055) : 0
@@ -106,20 +114,20 @@ public struct DemoGenerator {
             timestamp: now,
             systemPowerW: system,
             adapterInputW: adapterIn > 0 ? adapterIn : nil,
-            batteryPowerW: batteryPower,
+            batteryPowerW: hasBattery ? batteryPower : nil,
             adapterRatedW: adapterLimit,
-            adapterName: phase.hybrid ? "45W USB-C 电源适配器" : "65W USB-C 电源适配器",
+            adapterName: adapterName(hybrid: hasBattery && phase.hybrid),
             wallPowerW: adapterIn > 0 ? adapterIn + loss : nil,
             adapterLossW: loss,
             adapterToLoadW: adapterToLoad,
             batteryToLoadW: batteryToLoad,
             chargeW: chargeW,
-            hasBattery: true,
-            onAC: phase.onAC,
+            hasBattery: hasBattery,
+            onAC: onAC,
             isCharging: charging && chargeW > 0.1,
-            isCharged: phase.onAC && !charging && !phase.hybrid && soc > 80,
-            batteryPercent: soc,
-            timeRemainingMinutes: phase.onAC ? nil : (phase.load > 20 ? 95 : 380),
+            isCharged: hasBattery && onAC && !charging && !phase.hybrid && soc > 80,
+            batteryPercent: hasBattery ? soc : nil,
+            timeRemainingMinutes: hasBattery && !onAC ? (phase.load > 20 ? 95 : 380) : nil,
             displayPowerW: safeDisplay,
             portPowerW: safePort,
             cpuPowerW: includeChips ? load * 0.34 : nil,
@@ -131,13 +139,17 @@ public struct DemoGenerator {
             cpuTempC: cpuTemp,
             gpuTempC: gpuTemp,
             ssdTempC: ssdTemp,
-            batteryTempC: batteryTemp,
+            batteryTempC: hasBattery ? batteryTemp : nil,
             platformTempC: platformTemp,
             fanRPM: fan,
             fanCount: 2,
             fanMinRPM: 1700,
             fanMaxRPM: 4900,
             fanTargetRPM: fan,
+            chipName: "Apple M2",
+            hardwareModel: "Mac14,3",
+            osVersion: "macOS 27.3.1",
+            uptimeSeconds: 4 * 86400 + 11 * 3600 + 55 * 60,
             memoryTotalBytes: 17_179_869_184,
             memoryUsedBytes: 8_213_594_112,
             memoryAppBytes: 5_368_709_120,
@@ -180,14 +192,22 @@ public struct DemoGenerator {
             diskWriteBytesTotal: 3.231e11,
             diskFreeBytes: 420.3e9,
             diskTotalBytes: 994.7e9,
-            batteryDesignCapacityMAh: 6075,
-            batteryFullChargeCapacityMAh: 5640,
-            batteryCycleCount: 213,
-            batteryDesignCycleCount: 1000,
-            batteryHealthLabel: "Good",
-            batteryHealthCondition: "Normal",
+            batteryDesignCapacityMAh: hasBattery ? 6075 : nil,
+            batteryFullChargeCapacityMAh: hasBattery ? 5640 : nil,
+            batteryCycleCount: hasBattery ? 213 : nil,
+            batteryDesignCycleCount: hasBattery ? 1000 : nil,
+            batteryHealthLabel: hasBattery ? "Good" : nil,
+            batteryHealthCondition: hasBattery ? "Normal" : nil,
             source: .synthetic
         )
+    }
+
+    /// 演示用适配器名称（跟随界面语言，避免英文界面里出现中文）
+    private func adapterName(hybrid: Bool) -> String {
+        if LanguageBridge.isEnglish {
+            return hybrid ? "45W USB-C Power Adapter" : "65W USB-C Power Adapter"
+        }
+        return hybrid ? "45W USB-C 电源适配器" : "65W USB-C 电源适配器"
     }
 
     /// 预生成一段历史，供离屏渲染预览图使用。
@@ -195,14 +215,16 @@ public struct DemoGenerator {
     public static func history(seconds: Int, seed: UInt64 = 0x5EED_1234,
                                endingAt now: Date = Date(),
                                endPhase: Double? = nil,
-                               includeChips: Bool = true) -> [PowerReading] {
+                               includeChips: Bool = true,
+                               includeBattery: Bool = true) -> [PowerReading] {
         let cycle = 110.0
         var lastTick = (seconds - 1) % 110
         if let endPhase {
             lastTick = Int(endPhase.truncatingRemainder(dividingBy: cycle))
         }
         let startTick = ((lastTick - (seconds - 1)) % Int(cycle) + Int(cycle)) % Int(cycle)
-        var generator = DemoGenerator(seed: seed, startTick: startTick, includeChips: includeChips)
+        var generator = DemoGenerator(seed: seed, startTick: startTick,
+                                      includeChips: includeChips, includeBattery: includeBattery)
         var result: [PowerReading] = []
         for i in 0..<seconds {
             let time = now.addingTimeInterval(Double(i - seconds + 1))

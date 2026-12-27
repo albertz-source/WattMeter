@@ -12,6 +12,23 @@ public final class PowerReader {
 
     /// 磁盘计数器上一次的采样值（用来把累计字节数变成 MB/s）
     private var lastDiskSample: (read: Double, write: Double, at: Date)?
+    /// 静态系统信息（只读一次）：芯片名 / 机型 / macOS 版本
+    private static let staticSystemInfo: (chip: String?, model: String?, os: String?) = {
+        func sysctlString(_ name: String) -> String? {
+            var size = 0
+            guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+            var buffer = [CChar](repeating: 0, count: size)
+            guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return nil }
+            let value = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? nil : value
+        }
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let os = "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+        return (sysctlString("machdep.cpu.brand_string"),
+                sysctlString("hw.model"),
+                os)
+    }()
+
     /// 启动卷容量缓存（statfs 不必每秒都做）
     private var cachedVolume: (free: Double?, total: Double?, at: Date)?
     /// 每个网络接口上一次的采样值（累计字节数 → B/s）
@@ -317,6 +334,10 @@ public final class PowerReader {
             fanMinRPM: fanMin,
             fanMaxRPM: fanMax,
             fanTargetRPM: fanTarget,
+            chipName: Self.staticSystemInfo.chip,
+            hardwareModel: Self.staticSystemInfo.model,
+            osVersion: Self.staticSystemInfo.os,
+            uptimeSeconds: ProcessInfo.processInfo.systemUptime,
             memoryTotalBytes: raw.memoryAvailable != 0 && raw.memoryTotalBytes > 0
                 ? raw.memoryTotalBytes : nil,
             memoryUsedBytes: raw.memoryAvailable != 0 ? raw.memoryUsedBytes : nil,

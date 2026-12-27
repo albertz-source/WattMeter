@@ -13,14 +13,6 @@ public struct AboutView: View {
         self.onClose = onClose
     }
 
-    private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"
-    }
-
-    private var build: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-    }
-
     public var body: some View {
         VStack(spacing: 14) {
             header
@@ -41,68 +33,41 @@ public struct AboutView: View {
 
     private var header: some View {
         VStack(spacing: 8) {
-            icon
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            AppMark(size: 68)
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text("WattMeter")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text("v\(version)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.45))
+                VersionChip()
             }
-            Text(L("实时功率监视器"))
+            Text(L("实时功率监视器") + " · Apple Silicon")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.5))
+                .foregroundStyle(.white.opacity(0.48))
         }
-    }
-
-    @ViewBuilder
-    private var icon: some View {
-        if let image = NSImage(named: "WattMeter") {
-            Image(nsImage: image)
-                .resizable()
-                .frame(width: 84, height: 84)
-        } else {
-            Image(systemName: "bolt.circle.fill")
-                .font(.system(size: 60))
-                .foregroundStyle(Palette.mint)
-                .frame(width: 84, height: 84)
-        }
+        .padding(.top, 4)
     }
 
     // MARK: - 信息
 
     private var infoCard: some View {
-        Card {
-            VStack(spacing: 6) {
-                infoRow(L("版本"), "v\(version) (\(L("构建")) \(build))")
-                infoRow(L("系统要求"), L("macOS 13 及以上，Apple Silicon 与 Intel"))
-                infoRow(L("隐私"), L("数据仅在本机读取，不联网、不需要 root"))
+        DetailCard(icon: "info.circle", tint: Palette.mint, title: L("关于 WattMeter")) {
+            DetailGroup(spacing: 6) {
+                DetailRow(L("版本"), "v\(AppInfo.version) (\(L("构建")) \(AppInfo.build))", fontSize: 11)
+                DetailRow(L("系统要求"), L("macOS 13 及以上，Apple Silicon（M 系列）"), fontSize: 11)
+                DetailRow(L("隐私"), L("数据仅在本机读取，不联网、不需要 root"), fontSize: 11)
             }
-        }
-    }
-
-    private func infoRow(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.45))
-                .frame(width: 62, alignment: .leading)
-            Text(value)
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.85))
-            Spacer(minLength: 0)
         }
     }
 
     // MARK: - 链接
 
     private var linksCard: some View {
-        Card(title: L("链接")) {
-            VStack(spacing: 8) {
+        DetailCard(icon: "link", tint: Palette.blue, title: L("链接")) {
+            VStack(spacing: 9) {
                 linkRow(icon: "chevron.left.forwardslash.chevron.right",
                         title: L("GitHub 项目主页"),
                         subtitle: "github.com/albertz-source/WattMeter",
                         url: "https://github.com/albertz-source/WattMeter")
+                DetailDivider()
                 linkRow(icon: "doc.text.magnifyingglass",
                         title: L("问题反馈"),
                         subtitle: "github.com/albertz-source/WattMeter/issues",
@@ -118,8 +83,9 @@ public struct AboutView: View {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 12))
-                    .foregroundStyle(Palette.mint)
-                    .frame(width: 22)
+                    .foregroundStyle(Palette.blue)
+                    .frame(width: 22, height: 22)
+                    .background(Palette.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.system(size: 11, weight: .medium))
@@ -140,27 +106,17 @@ public struct AboutView: View {
     // MARK: - 致谢
 
     private var creditsCard: some View {
-        Card(title: L("致谢")) {
+        DetailCard(icon: "heart.fill", tint: Palette.purple, title: L("致谢")) {
             VStack(alignment: .leading, spacing: 6) {
-                creditRow(L("界面设计参考"), "PowerLens")
-                creditRow(L("IOReport 读取方案参考"), "mactop")
+                DetailRow(L("界面设计参考"), "PowerLens", fontSize: 11)
+                DetailRow(L("IOReport 读取方案参考"), "mactop", fontSize: 11)
+                DetailRow(L("详细参数版式参考"), "ErhaiStatus", fontSize: 11)
                 Text(L("数据来自 AppleSMC 与 IOReport，读写均在本地完成。"))
                     .font(.system(size: 9))
                     .foregroundStyle(.white.opacity(0.35))
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
             }
-        }
-    }
-
-    private func creditRow(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.45))
-            Spacer()
-            Text(value)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.8))
         }
     }
 
@@ -169,7 +125,7 @@ public struct AboutView: View {
     private var footer: some View {
         HStack(spacing: 10) {
             Button {
-                let text = "WattMeter v\(version) (\(build))\n" + Diagnostics.battery()
+                let text = "WattMeter v\(AppInfo.version) (\(AppInfo.build))\n" + Diagnostics.battery()
                     + "\n\n" + Diagnostics.systemResources()
                     + "\n\n" + Diagnostics.ssd()
                     + "\n\n" + Diagnostics.fans()
@@ -181,10 +137,13 @@ public struct AboutView: View {
             } label: {
                 Label(model.copied ? L("已复制") : L("复制诊断信息"),
                       systemImage: model.copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 10))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Palette.mint)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Palette.mint.opacity(0.12)))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Palette.mint)
 
             Spacer()
 
@@ -192,12 +151,14 @@ public struct AboutView: View {
                 onClose()
             }
             .buttonStyle(.plain)
-            .font(.system(size: 10))
+            .font(.system(size: 10, weight: .medium))
             .foregroundStyle(.white.opacity(0.6))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(0.06)))
         }
     }
 }
-
 
 /// About 窗口的轻量状态（避免依赖 @State，Command Line Tools 环境没有 SwiftUI 宏插件）
 final class AboutModel: ObservableObject {

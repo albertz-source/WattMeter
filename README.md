@@ -2,9 +2,10 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-A native macOS menu-bar power monitor. It shows real-time system power, how much of it comes from the power adapter versus the battery, plus fan speed — as a power-flow diagram and as time-series charts.
+A native macOS menu-bar power monitor. It shows real-time system power, how much of it comes from the power adapter versus the battery, plus fan speed — as a power-flow diagram, as time-series charts, and as a **detailed-parameter dashboard** (cards with a headline reading, a sparkline / bar and aligned label–value rows).
 
-- Runs on **Apple Silicon (M-series) and Intel Macs**, macOS 13 or later
+- **2.0**: redesigned panel and main window using the detailed-parameter card layout
+- Runs on **Apple Silicon (M-series)**, macOS 13 or later (arm64 only since 2.0)
 - Swift + SwiftUI + Swift Charts, no third-party dependencies
 - **No root, no kernel extension, no network access** — read-only IOKit/SMC access
 - Optional **launch at login** (`SMAppService.mainApp`, no helper process)
@@ -21,11 +22,12 @@ A native macOS menu-bar power monitor. It shows real-time system power, how much
 
 | Requirement | Implementation |
 | --- | --- |
-| Total power | The menu bar shows live power — **adapter input by default** (switch to wall estimate / system power / battery power from the right-click menu); the panel shows a large system readout from AppleSMC `PSTR` |
-| Where the power comes from | A Sankey-style flow diagram: adapter and battery ports on the left, the system in the middle, loads on the right, plus an adapter-vs-battery share bar. The battery node is **always** present when a battery is installed |
+| Total power | The menu bar shows live power — **adapter input by default** (switch to wall estimate / system power / battery power from the right-click menu); the panel's 整机功耗 card shows a large system readout from AppleSMC `PSTR` with a live sparkline |
+| Where the power comes from | A Sankey-style flow diagram: adapter and battery ports on the left, the system in the middle, loads on the right; plus a split bar in the 外部供电 card. The battery node is **always** present when a battery is installed |
 | Visualisation | Flow diagram; stacked area chart (adapter vs battery, 1 / 5 / 15 min); line chart of total power and net battery power in the main window |
+| Detailed parameters | Cards with aligned **label — value** rows: 整机功耗 (peak / average / session / share), 电池 (net power, health, cycles, capacity), 外部供电 (input V × A, wall estimate, loss), 网络 (one row per connection), 硬件与系统 (chip, SoC breakdown, RAM, SSD SMART, disk, temperatures, fan, uptime, macOS). A “Hide details” bar collapses the rows; the choice is remembered |
 
-Also included: adapter DC input (with measured input voltage and current) and rated wattage, estimated wall power, battery percentage and time remaining, **battery health with full-charge / design capacity and cycle count**, **disk read / write throughput with volume free space**, **SSD SMART lifetime writes / reads and health**, **memory usage, per-interface network rates / link speed / since-boot traffic**, fan RPM, CPU / GPU / SSD / battery / platform temperatures, display backlight power, USB-C output power, and session energy (Wh).
+Also included: adapter DC input (with measured input voltage and current) and rated wattage, estimated wall power, battery percentage and time remaining, **battery health with full-charge / design capacity and cycle count**, **disk read / write throughput with volume free space**, **SSD SMART lifetime writes / reads and health**, **memory usage, per-interface network rates / link speed / since-boot traffic**, **chip & model, macOS version and uptime**, fan RPM, CPU / GPU / SSD / battery / platform temperatures, display backlight power, USB-C output power, and session energy (Wh).
 
 ---
 
@@ -65,6 +67,7 @@ A 0.7 W dead band prevents sampling skew from being shown as battery supply.
 | Display backlight | AppleSMC `PDBR` / `PBwo` / `PBLR` | sub-second | only on Macs with an internal display |
 | USB-C output | AppleSMC `D1..D4 JV×JI`, else `PowerOutDetails` | sub-second | charging input channel is excluded |
 | Component temperatures | AppleSMC `Tp*` (CPU), `Tg*` (GPU), `TH0*` (SSD), `TB0*` (battery), `Ts0P` (platform) | sub-second | the app enumerates SMC keys at launch, because suffixes differ per model (e.g. M2 exposes `Tg0e/f/m/n/q/r` instead of `Tg0D`); unavailable components show “—” |
+| Chip / model / macOS / uptime | `sysctl machdep.cpu.brand_string`, `hw.model`; `ProcessInfo.operatingSystemVersion`, `systemUptime` | static / per read | shown in the Hardware & system card; no privileges needed |
 
 Two practical rules:
 
@@ -151,24 +154,33 @@ wattmeter/
 
 ## 5. UI design
 
-The visual language is inspired by [PowerLens](https://github.com/kinghhhin-design/power), a similar open-source menu-bar power monitor; the time-series charts are our addition.
+2.0 uses a **detailed-parameter card layout** for the panel and the main window. The layout is modelled
+on [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus), the status-bar monitor for the OnePlus Pad 2
+Pro macOS port: every card is one information unit — icon + title, a large headline reading, a visual
+(sparkline / progress bar), and aligned **label — value** rows. The visual language and the flow
+diagram still follow [PowerLens](https://github.com/kinghhhin-design/power).
 
 | Element | Detail |
 | --- | --- |
-| Panel | 400 × 680 pt dark frosted glass (`NSVisualEffectView` with `.popover` material, behind-window, darkAqua) |
-| Accents | mint `#6EE0C2` (power), amber `#F5C273` (battery), blue `#7DB0FA` (system), purple `#BA9CF5` (adapter/ports) |
-| Type | SF Rounded; 31 pt light primary readout, 19 pt medium row values, 9–10 pt captions |
-| Flow diagram | 364 × 180: on the left, the adapter port on top and the battery port below (the battery is always drawn when one is installed); the Mac in the middle; loads on the right — system (split further into CPU / GPU / ANE when those readings exist) plus display / ports. Chip branches with no data are **hidden**; if none of CPU/GPU/ANE is available the diagram falls back to the plain system/display/ports layout. Rounded bezier links with gradient, glow and dots showing the direction of power. While charging, the battery link runs **right-to-left** (power flowing into the battery); while discharging or in hybrid mode it runs left-to-right. Link width is fixed at 14 pt so the diagram does not jitter when readings change |
-| Temperatures | CPU / GPU / SSD / battery chips in the panel; a full temperature card in the main window. Values turn amber above 65 °C and red above 80 °C |
-| Charts | Stacked area of adapter vs battery, plus a total/net-battery line chart in the main window |
-| Main window | 1020 × 832 pt (scrollable if the user shrinks it): flow diagram, stacked area chart, line chart, and adapter / battery / temperature cards |
+| Panel | 400 × 918 pt expanded / 400 × 613 pt collapsed, dark frosted glass (`NSVisualEffectView` with `.popover` material, behind-window, darkAqua). On a display too short for the content, the popover clamps to the available height and scrolls instead of being cut off |
+| Cards | 16 pt radius, soft `white 4.8%` surface with a hairline border; 11.5 pt semibold title with a tinted icon chip; 23–26 pt rounded headline readings; 9.5 pt detail rows with muted labels on the left and right-aligned values (`·` joins related numbers) |
+| Panel layout | header (app mark, version chip, ⓘ) → 整机功耗 / 电池 summary cards → 功率流向 → 外部供电 → 网络 → 硬件与系统 → **Hide details** bar → four circular actions (full window, launch at login, language, quit) |
+| Hide details | collapses every detail row, the 网络 card and the 硬件与系统 card, leaving the headline readings, the sparkline, the battery bar, the flow diagram and the split bar; the choice is persisted |
+| Flow diagram | 364 × 180, shown at 0.9× in the panel and 1.35× in the main window: adapter port on top, battery port below (the battery is always drawn when one is installed), the Mac in the middle, loads on the right — system (split further into CPU / GPU / ANE when those readings exist) plus display / ports. Chip branches with no data are **hidden**. Rounded bezier links with gradient, glow and dots showing the direction of power; while charging the battery link runs **right-to-left**. Link width is fixed at 14 pt so the diagram does not jitter |
+| Accents | mint `#6EE0C2` (power), amber `#F5C273` (battery), blue `#7DB0FA` (system / network), purple `#BA9CF5` (hardware) |
+| Main window | 1020 × 932 pt (scrollable, and clamped to the display height): header, then two columns — left: summary cards, flow diagram, source-over-time area chart (1 / 5 / 15 min / 1 h), system/net-battery line chart; right (300 pt): 外部供电, 网络, 硬件与系统, 存储 (SSD SMART + disk) |
+| Temperatures | CPU / GPU / SSD / battery (and platform in the main window) readings appear as rows in 硬件与系统 |
 | Language | English / 简体中文, switch in the panel footer or via the right-click menu (persisted) |
-| About | An About window (ⓘ button or right-click menu) with version/build, requirements, links, credits and a “copy diagnostics” button |
-| Launch at login | Toggle in the panel footer or the right-click menu. Uses `SMAppService.mainApp`; macOS may ask for approval in System Settings → General → Login Items |
+| About | Restyled with the same cards; version/build come from one shared source (`AppInfo`), so the panel chip, the About window and diagnostics agree |
+| Launch at login | Circular action in the panel footer or the right-click menu. Uses `SMAppService.mainApp`; macOS may ask for approval in System Settings → General → Login Items |
 | Menu bar | Adapter input power by default (metric switchable), monospaced digits, auto width, detailed tooltip, self-healing status item, single-instance guard |
 
+| Panel (expanded) | Panel (collapsed) | Panel (battery) | Panel (no battery) |
+| --- | --- | --- | --- |
+| ![panel](docs/preview-panel.png) | ![collapsed](docs/preview-panel-collapsed.png) | ![battery](docs/preview-panel-battery.png) | ![desktop](docs/preview-panel-desktop.png) |
+
 Charging, discharging, battery standby and no-battery desktops each get a different diagram layout;
-branches without telemetry are dimmed instead of being hidden. Whenever a battery is installed it is
+branches without telemetry are hidden instead of shown as “—”. Whenever a battery is installed it is
 always present on the diagram (right side while charging, left side while supplying), and the
 battery-only mode is animated like every other mode.
 
@@ -177,16 +189,17 @@ battery-only mode is animated like every other mode.
 ## 6. Build & run
 
 Requirements: **macOS 13 or later**, Command Line Tools (`xcode-select --install`). Xcode is not
-required. The app is built as a universal binary (arm64 + x86_64) with a macOS 13.0 deployment target.
+required. The app is built as an **arm64** binary with a macOS 13.0 deployment target (Intel Macs are
+no longer supported since 2.0).
 
 ### Supported hardware
 
 | Hardware | Status |
 | --- | --- |
-| **Apple Silicon Macs (M1 / M2 / M3 / M4 / M5 family)** | Recommended; SMC power rails, fan, temperatures, battery and USB-C ports are read directly |
-| Intel Macs | Supported; falls back to `PowerTelemetryData` / IOPS when SMC keys are missing |
+| **Apple Silicon Macs (M1 / M2 / M3 / M4 / M5 family)** | Supported; SMC power rails, fan, temperatures, battery and USB-C ports are read directly |
 | Mac desktops (Mac mini / Studio / Pro) | Supported; no battery or internal display, those rows show “—” |
-| macOS 13 / 14 / 15 and later | Supported by the same universal binary |
+| macOS 13 / 14 / 15 and later | Supported by the same arm64 build |
+| Intel Macs | **Not supported** since 2.0 (the app is arm64-only) |
 
 ```bash
 git clone https://github.com/albertz-source/WattMeter.git
@@ -196,11 +209,14 @@ cd WattMeter
 open dist/WattMeter.app            # menu-bar app, no Dock icon
 
 ./scripts/package-dmg.sh           # build a drag-to-Applications DMG
+./scripts/snapshot-all.sh          # regenerate every preview + state screenshot
+python3 scripts/check-l10n.py      # every L("…") string has an English translation
+
 ./.build/bin/wattprobe             # CLI probe, 10 samples at 1 s
 ./.build/bin/wattprobe --keys      # list candidate SMC keys for your model
 ./.build/bin/wattprobe --split-test   # self-check the adapter/battery/charge split
-.build/bin/wattmeter-snapshot --view dashboard --state charging --out docs/preview-panel.png
-./.build/bin/wattmeter-snapshot --view dashboard --state hybrid  --out docs/preview-panel-hybrid.png
+
+# isolated build dirs (for parallel builds): BUILD_ROOT=.build-x DIST_DIR=dist-x ./scripts/build.sh release
 ```
 
 Self-checks:
@@ -208,9 +224,17 @@ Self-checks:
 ```bash
 dist/WattMeter.app/Contents/MacOS/WattMeter --selftest   # sample for 3.5 s and print
 dist/WattMeter.app/Contents/MacOS/WattMeter --diag       # verify the status item exists
+dist/WattMeter.app/Contents/MacOS/WattMeter --system     # chip / OS / uptime, memory, network
+dist/WattMeter.app/Contents/MacOS/WattMeter --ssd        # SSD SMART: health, lifetime read/write
+dist/WattMeter.app/Contents/MacOS/WattMeter --disk       # disk throughput + volume capacity
+dist/WattMeter.app/Contents/MacOS/WattMeter --battery    # battery machine diagnostic (+ capacity / cycles)
+dist/WattMeter.app/Contents/MacOS/WattMeter --panel-test # show the real popover, collapse/expand it, print sizes
 dist/WattMeter.app/Contents/MacOS/WattMeter --login-item status   # launch-at-login state
 dist/WattMeter.app/Contents/MacOS/WattMeter --login-item enable   # register (disable to undo)
 ```
+
+The snapshot helper also takes `--lang zh|en`, `--state charging|battery|hybrid|ac|nochip|desktop`,
+`--collapsed` (panel only), `--view dashboard|main|flow|about` and `--scale`.
 
 The DMG (created by `scripts/package-dmg.sh`) contains `WattMeter.app`, an `Applications` shortcut and an English install note (`INSTALL.txt`) with a short 简体中文 section: open it, drag the app to Applications, eject.
 
@@ -285,7 +309,7 @@ If `PSTR` / `PDTR` are missing on your model, the app falls back to `PowerTeleme
 
 1. **Wall power is an estimate.** `PDTR` is DC input after AC/DC conversion; the app adds the system-reported adapter loss. Expect a 5–15% difference from a wall meter.
 2. **Laptop battery sign convention** is normalised from the charging state; it is worth a quick cross-check with macOS's own battery information on a MacBook.
-3. On Intel Macs `PSTR`/`PDTR` usually exist; if not, the app falls back to IOPS voltage/current plus telemetry.
+3. If `PSTR` / `PDTR` are missing on a model, the app falls back to IOPS voltage/current plus telemetry.
 4. No persistence, CSV export, notifications or login item yet.
 5. Builds are ad-hoc signed, not notarised.
 6. Sub-system power comes from the private IOReport framework. macOS 27 gates the Energy Model
@@ -308,6 +332,7 @@ If `PSTR` / `PDTR` are missing on your model, the app falls back to `PowerTeleme
 ## 10. References
 
 - [PowerLens — visual language reference](https://github.com/kinghhhin-design/power)
+- [ErhaiStatus — detailed-parameter layout reference](https://github.com/yzddmr6/ErhaiStatus)
 - [mactop fallback notes (PSTR/PDTR/PD0R semantics, Energy Model on macOS 27)](https://github.com/vladkens/macmon/blob/850812f405c2e4180d03a31cf3f77674f9d9520e/docs/plans/20261111-mactop-fallbacks.md)
 - [chromium `smc_internal_types_mac.h` (TotalPower = PSTR)](https://chromium.googlesource.com/chromium/src/+/d3c3c840981b951410572e950c8497befdabff05/components/power_metrics/smc_internal_types_mac.h)
 - [wattop — PDTR input power and slow telemetry in practice](https://crates.io/crates/wattop)

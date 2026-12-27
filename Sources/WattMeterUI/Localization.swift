@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import WattMeterCore
 
 /// 应用语言
 public enum AppLanguage: String, CaseIterable, Identifiable {
@@ -35,6 +36,7 @@ public final class Localization: ObservableObject {
     @Published public var language: AppLanguage {
         didSet {
             UserDefaults.standard.set(language.rawValue, forKey: Self.defaultsKey)
+            LanguageBridge.isEnglish = (language == .en)
         }
     }
 
@@ -47,6 +49,7 @@ public final class Localization: ObservableObject {
             let preferred = Locale.preferredLanguages.first ?? "en"
             language = preferred.hasPrefix("zh") ? .zh : .en
         }
+        LanguageBridge.isEnglish = (language == .en)
     }
 
     /// 供 --lang 参数 / 预览渲染强制指定
@@ -102,6 +105,64 @@ extension Localization {
     static let english: [String: String] = [
         // 面板
         "整机功耗": "System power",
+        // 2.0 版卡片 / 详细参数
+        "收起详细参数": "Hide details",
+        "展开详细参数": "Show details",
+        "硬件与系统": "Hardware & system",
+        "外部供电": "Power supply",
+        "网络": "Network",
+        "芯片": "Chip",
+        "存储": "Storage",
+        "运行": "Uptime",
+        "机型": "Model",
+        "容量": "Capacity",
+        "芯片分项": "Chip breakdown",
+        "健康": "Health",
+        "电量": "Battery level",
+        "额定": "Rated",
+        "损耗": "loss",
+        "输入功率": "Input power",
+        "温度": "Temperature",
+        "连接速率": "Link speed",
+        "实时": "Live",
+        "下行": "Down",
+        "上行": "Up",
+        "累计流量": "Total traffic",
+        "无网络连接": "No network connection",
+        "数据仅在本机读取": "Reads locally only",
+        "本机": "This Mac",
+        "当前": "Current",
+        "电源占比": "Adapter share",
+        "电池占比": "Battery share",
+        "来源": "Source",
+        "供电": "Power",
+        "满充": "Full",
+        "剩余": "remaining",
+        "读取": "Read",
+        "写入": "Write",
+        "自开机": "Since boot",
+        "已连接": "Connected",
+        "运行时间": "Uptime",
+        "系统版本": "OS version",
+        "详细参数": "Details",
+        "详细参数版式参考": "Layout reference",
+        "充电": "Charging",
+        "放电": "Discharging",
+        "正常": "Normal",
+        "最高": "max",
+        "适配器输入功率": "Adapter input",
+        "直流输入": "DC input",
+        "已用空间": "Used",
+        "可用容量": "Free",
+        "机型与芯片": "Model & chip",
+        "系统与运行": "OS & uptime",
+        "工作状态": "Status",
+        "电源适配器": "Power adapter",
+        "已接电源": "On AC",
+        "电池供电中": "On battery",
+        "混合供电中": "Hybrid",
+        "快速查看": "At a glance",
+        "详细": "Detailed",
         "整机功耗 · 每 1 秒读取": "System power · reads every 1 s",
         "等待数据": "Waiting for data",
         "等待数据 →": "Waiting →",
@@ -124,7 +185,7 @@ extension Localization {
         "版本": "Version",
         "构建": "Build",
         "系统要求": "Requires",
-        "macOS 13 及以上，Apple Silicon 与 Intel": "macOS 13+, Apple Silicon and Intel",
+        "macOS 13 及以上，Apple Silicon（M 系列）": "macOS 13+, Apple Silicon (M-series)",
         "隐私": "Privacy",
         "数据仅在本机读取，不联网、不需要 root": "Reads locally only — no network, no root",
         "链接": "Links",
@@ -252,7 +313,10 @@ extension Localization {
         "写": "write",
         "可用": "free",
         "已用": "used",
-        "磁盘": "disk",
+        "磁盘": "Disk",
+        "个": "fans",
+        "本机由外部电源直接供电，无电池充放电数据": "Runs directly from the power adapter — no battery data.",
+        "供电源 → 整机 → 负载": "Sources → system → loads",
         "满充 / 设计容量": "Full / design capacity",
         "循环次数": "Cycle count",
         "循环": "cycles",

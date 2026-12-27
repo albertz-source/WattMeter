@@ -5,6 +5,15 @@ import WattMeterCore
 import WattMeterUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// 面板宽度；高度用 PanelUIState 里与 snapshot 校准过的实测值。
+    /// 屏幕装不下时由 PanelHostView 自动切成可滚动视口（见 applyPanelHeight）。
+    private static let panelWidth: CGFloat = 400
+    /// 主窗口内容高度（wattmeter-snapshot --view main 在 1020 宽度下实测）
+    private static let mainWindowContentHeight: CGFloat = 932
+    private static let mainWindowWidth: CGFloat = 1020
+
+    private let panelHost = PanelHostModel()
+
     private let store = PowerStore()
     private let loginItem = LoginItemController()
     private var statusItem: NSStatusItem!
@@ -91,6 +100,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                 self?.printDiagnostics()
             }
+        }
+
+        if CommandLine.arguments.contains("--panel-test") {
+            runPanelTest()
+        }
+    }
+
+    /// 开发自测：真正弹出面板 → 打印尺寸 → 折叠 → 打印 → 再展开 → 退出。
+    /// 用于验证屏幕高度自适应、折叠时弹窗变矮、以及毛玻璃背景在真实窗口里的效果。
+    private func reportPanelTest(_ tag: String) {
+        let screen = (statusItem?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 0
+        print("panel-test \(tag): shown=\(popover.isShown) "
+              + "popoverSize=\(Int(popover.contentSize.width))x\(Int(popover.contentSize.height)) "
+              + "scrollable=\(panelHost.scrollable) viewport=\(Int(panelHost.viewportHeight)) "
+              + "screenVisible=\(Int(screen))")
+        fflush(stdout)
+    }
+
+    private func runPanelTest() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, let button = self.statusItem.button else { exit(1) }
+            self.popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.reportPanelTest("expanded") }
+        }
+        // 留时间给外部截屏（真实毛玻璃效果），再折叠
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { [weak self] in
+            PanelUIState.shared.toggleDetails()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.reportPanelTest("collapsed") }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 17.0) { [weak self] in
+            PanelUIState.shared.toggleDetails()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.reportPanelTest("re-expanded") }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0) {
+            print("panel-test done")
+            exit(0)
         }
     }
 
@@ -390,7 +436,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - 弹出面板
 
     private func setupPopover() {
-        let root = DashboardView(
+        let root = PanelHostView(
+            model: panelHost,
             store: store,
             loginItem: loginItem,
             onOpenWindow: { [weak self] in self?.openMainWindow() },
@@ -398,16 +445,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onQuit: { NSApp.terminate(nil) }
         )
         let controller = NSHostingController(rootView: root)
-        // 面板实测高度 815pt（电池健康、磁盘 / SSD、内存 / 每个网络接口），留 1pt 余量
-        controller.preferredContentSize = NSSize(width: 400, height: 816)
+
+        let initial = panelLayout(expanded: PanelUIState.shared.detailsExpanded)
+        panelHost.expanded = PanelUIState.shared.detailsExpanded
+        panelHost.viewportHeight = initial.height
+        panelHost.scrollable = initial.scrollable
+        controller.preferredContentSize = NSSize(width: Self.panelWidth, height: initial.height)
 
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentSize = NSSize(width: 400, height: 816)
+        popover.contentSize = NSSize(width: Self.panelWidth, height: initial.height)
         popover.contentViewController = controller
         self.popover = popover
+
+        // 「收起 / 展开详细参数」会改变内容高度：面板打开时也要跟着变高 / 变矮
+        PanelUIState.shared.$detailsExpanded
+            .receive(on: RunLoop.main)
+            .sink { [weak self] expanded in
+                self?.applyPanelHeight(expanded: expanded)
+            }
+            .store(in: &cancellables)
+
+        // 切换显示器 / 改分辨率后重新按可用高度调整
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.applyPanelHeight(expanded: PanelUIState.shared.detailsExpanded)
+        }
+    }
+
+    /// 面板最终高度与是否滚动：内容比屏幕可用高度还高时，限制高度并交给 PanelHostView 滚动
+    private func panelLayout(expanded: Bool) -> (height: CGFloat, scrollable: Bool) {
+        let content = expanded ? PanelUIState.expandedContentHeight : PanelUIState.collapsedContentHeight
+        let screenHeight = (statusItem?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
+        // 弹窗紧贴菜单栏下方，visibleFrame 已扣掉菜单栏 / Dock，这里再留一点边距
+        let maxHeight = max(420, screenHeight - 16)
+        if content <= maxHeight {
+            return (content, false)
+        }
+        return (maxHeight, true)
+    }
+
+    /// 按折叠状态调整弹出面板高度
+    private func applyPanelHeight(expanded: Bool) {
+        let layout = panelLayout(expanded: expanded)
+        panelHost.expanded = expanded
+        panelHost.viewportHeight = layout.height
+        panelHost.scrollable = layout.scrollable
+        let size = NSSize(width: Self.panelWidth, height: layout.height)
+        popover?.contentViewController?.preferredContentSize = size
+        popover?.contentSize = size
     }
 
     private func togglePopover() {
@@ -417,6 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popover.performClose(nil)
         } else {
             store.start()
+            applyPanelHeight(expanded: PanelUIState.shared.detailsExpanded)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
             NSApp.activate(ignoringOtherApps: true)
@@ -435,10 +527,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let window = NSWindow(contentViewController: controller)
             window.title = "WattMeter"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            // 内容实测高度约 921pt（磁盘 / SSD 卡片 + 内存 / 网络卡片）；按真实内容开窗，
-            // 避免底部被裁掉。
-            // 用户手动缩小时由 MainWindowView 的 ScrollView 兜底。
-            window.setContentSize(NSSize(width: 1020, height: 928))
+            // 按实测内容高度开窗；屏幕放不下时按可用高度收窄（MainWindowView 自带 ScrollView）。
+            let visibleHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 28
+            let contentHeight = min(Self.mainWindowContentHeight, max(600, visibleHeight))
+            window.setContentSize(NSSize(width: Self.mainWindowWidth, height: contentHeight))
             window.minSize = NSSize(width: 960, height: 600)
             window.isReleasedWhenClosed = false
             window.tabbingMode = .disallowed
