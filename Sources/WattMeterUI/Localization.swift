@@ -87,6 +87,16 @@ public func localizedCycles(_ count: Int) -> String {
     Localization.shared.language == .en ? "\(count) cycles" : "\(count) 次"
 }
 
+/// 上电次数文案（跟随语言）
+public func localizedPowerOns(_ count: Int) -> String {
+    Localization.shared.language == .en ? "\(count) power-ons" : "\(count) 次"
+}
+
+/// 异常断电次数文案（跟随语言）
+public func localizedUnsafeShutdowns(_ count: Int) -> String {
+    Localization.shared.language == .en ? "\(count) unsafe shutdowns" : "异常断电 \(count) 次"
+}
+
 /// 图表时间窗口标签
 public func localizedWindowLabel(_ seconds: Double) -> String {
     let zh: String
@@ -314,6 +324,8 @@ extension Localization {
         "可用": "free",
         "已用": "used",
         "磁盘": "Disk",
+        "USB 盘不提供 SMART（Thunderbolt NVMe 可读）": "USB disks do not expose SMART (Thunderbolt NVMe does)",
+        "SMART 不可用（USB 桥不透传）": "SMART unavailable (USB bridge does not expose it)",
         "内置": "Internal",
         "外接": "External",
         "其他": "Other",

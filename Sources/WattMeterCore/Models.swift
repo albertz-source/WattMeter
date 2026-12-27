@@ -114,10 +114,30 @@ public struct PhysicalDisk: Identifiable, Hashable, Sendable {
     public let readBytesTotal: Double?
     public let writeBytesTotal: Double?
 
+    // NVMe SMART（内置 NVMe 与 Thunderbolt / PCIe 直连 NVMe 可读；USB 硬盘盒通常没有）
+    public let smartAvailable: Bool
+    public let smartPercentUsed: Double?
+    public let smartReadBytesTotal: Double?
+    public let smartWriteBytesTotal: Double?
+    public let smartPowerOnHours: Double?
+    public let smartPowerCycles: Int?
+    public let smartUnsafeShutdowns: Int?
+    public let smartAvailableSpare: Double?
+    public let smartNvmeTempC: Double?
+
     public init(bsdName: String, model: String?, vendor: String?, interconnect: String?,
                 isExternal: Bool, sizeBytes: Double,
                 readBytesPerSec: Double?, writeBytesPerSec: Double?,
-                readBytesTotal: Double?, writeBytesTotal: Double?) {
+                readBytesTotal: Double?, writeBytesTotal: Double?,
+                smartAvailable: Bool = false,
+                smartPercentUsed: Double? = nil,
+                smartReadBytesTotal: Double? = nil,
+                smartWriteBytesTotal: Double? = nil,
+                smartPowerOnHours: Double? = nil,
+                smartPowerCycles: Int? = nil,
+                smartUnsafeShutdowns: Int? = nil,
+                smartAvailableSpare: Double? = nil,
+                smartNvmeTempC: Double? = nil) {
         self.id = bsdName
         self.bsdName = bsdName
         self.model = model
@@ -129,7 +149,30 @@ public struct PhysicalDisk: Identifiable, Hashable, Sendable {
         self.writeBytesPerSec = writeBytesPerSec
         self.readBytesTotal = readBytesTotal
         self.writeBytesTotal = writeBytesTotal
+        self.smartAvailable = smartAvailable
+        self.smartPercentUsed = smartPercentUsed
+        self.smartReadBytesTotal = smartReadBytesTotal
+        self.smartWriteBytesTotal = smartWriteBytesTotal
+        self.smartPowerOnHours = smartPowerOnHours
+        self.smartPowerCycles = smartPowerCycles
+        self.smartUnsafeShutdowns = smartUnsafeShutdowns
+        self.smartAvailableSpare = smartAvailableSpare
+        self.smartNvmeTempC = smartNvmeTempC
     }
+
+    /// 健康度 = 100% − 寿命已用；读不到为 nil
+    public var smartHealthPercent: Double? {
+        guard smartAvailable, let used = smartPercentUsed, used.isFinite else { return nil }
+        return max(0, min(100, 100 - used))
+    }
+
+    public var smartHealthText: String {
+        guard let health = smartHealthPercent else { return "—" }
+        return String(format: "%.0f%%", health)
+    }
+
+    public var smartReadText: String { ByteFormat.size(smartReadBytesTotal) }
+    public var smartWriteText: String { ByteFormat.size(smartWriteBytesTotal) }
 
     /// 型号（缺失时回退 BSD 名）
     public var displayModel: String {

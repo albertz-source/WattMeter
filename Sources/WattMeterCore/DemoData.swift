@@ -133,7 +133,12 @@ public struct DemoGenerator {
             PhysicalDisk(bsdName: "disk0", model: "APPLE SSD AP0256Z", vendor: "Apple",
                          interconnect: "Apple Fabric", isExternal: false, sizeBytes: 251.0e9,
                          readBytesPerSec: internalRead, writeBytesPerSec: internalWrite,
-                         readBytesTotal: 1.535e12, writeBytesTotal: 3.231e11),
+                         readBytesTotal: 1.535e12, writeBytesTotal: 3.231e11,
+                         smartAvailable: true, smartPercentUsed: 2,
+                         smartReadBytesTotal: 61.05e12, smartWriteBytesTotal: 31.79e12,
+                         smartPowerOnHours: 1237, smartPowerCycles: 2889,
+                         smartUnsafeShutdowns: 53, smartAvailableSpare: 100,
+                         smartNvmeTempC: 34),
         ]
         if includeRemovableStorage {
             volumes.append(contentsOf: [

@@ -125,6 +125,17 @@ typedef struct SPReading {
     double  ssdUnsafeShutdowns;
     int32_t ssdCriticalWarning;    // critical warning 位图
 
+    /* ---- 每块盘的 NVMe SMART（内置 + Thunderbolt / PCIe 直连 NVMe） ---- */
+    int32_t diskSmartAvailable[SP_MAX_DISKS];
+    double  diskSmartPercentUsed[SP_MAX_DISKS];
+    double  diskSmartReadBytes[SP_MAX_DISKS];
+    double  diskSmartWriteBytes[SP_MAX_DISKS];
+    double  diskSmartPowerOnHours[SP_MAX_DISKS];
+    double  diskSmartPowerCycles[SP_MAX_DISKS];
+    double  diskSmartUnsafeShutdowns[SP_MAX_DISKS];
+    double  diskSmartAvailableSpare[SP_MAX_DISKS];
+    double  diskSmartNvmeTempC[SP_MAX_DISKS];
+
     /* ---- 磁盘 I/O（IOBlockStorageDriver.Statistics，累计字节数） ---- */
     int32_t diskAvailable;
     int32_t diskCount;       /* 参与统计的物理磁盘数量 */

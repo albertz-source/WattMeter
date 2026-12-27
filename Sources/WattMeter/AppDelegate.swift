@@ -262,6 +262,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             tip += "\n" + L("外接") + " · " + volume.name + " "
             tip += volume.capacityText + " (" + volume.usedPercentText + ")"
             if let device = volume.deviceBSD { tip += " · " + device }
+            if let disk = reading.physicalDisks.first(where: { $0.bsdName == volume.deviceBSD }),
+               disk.smartAvailable {
+                tip += " · " + L("健康度") + " " + disk.smartHealthText
+            }
         }
         for volume in reading.networkVolumes {
             tip += "\n" + L("网络") + " · " + volume.name + " "
@@ -635,6 +639,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let latest = store.latest {
             print("diag: reading total=\(String(format: "%.1f", latest.totalW))W input=\(PowerFormat.watts(latest.adapterInputW))W source=\(latest.source.label) samples=\(store.history.count)")
             print("diag: menu bar text for every metric: " + MenuBarMetric.allCases.map { "\($0.rawValue)=\($0.text(for: latest))" }.joined(separator: " "))
+            let smart = latest.physicalDisks.map { "\($0.bsdName):\($0.smartAvailable ? $0.smartHealthText : "—")" }.joined(separator: " ")
+            print("diag: storage disks=\(latest.physicalDisks.count) volumes=\(latest.storageVolumes.count) smart=[\(smart)] bootSSD=\(latest.ssdHealthText) \(latest.ssdModel ?? "—")")
         } else {
             print("diag: 还没有读数")
         }

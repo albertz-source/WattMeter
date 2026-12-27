@@ -14,8 +14,8 @@ import WattMeterCore
 public enum AppInfo {
     /// 离屏预览工具（wattmeter-snapshot）没有 Info.plist，用这个兜底。
     /// 发版时与 Resources/Info.plist 同步。
-    public static let fallbackVersion = "2.1.0"
-    public static let fallbackBuild = "16"
+    public static let fallbackVersion = "2.1.1"
+    public static let fallbackBuild = "17"
 
     public static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String

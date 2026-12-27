@@ -61,8 +61,19 @@ Every mounted volume is listed — the internal boot volume, inserted **USB / Th
 - **Physical disks**: BSD name, model, interconnect (`Apple Fabric` / `USB` / `Thunderbolt`), size and
   each disk's own read / write rates (`disk0 · Apple Fabric`, `disk4 · USB`, …).
 - **SSD SMART** (health, lifetime read / written, power-on hours, power-ons, unsafe shutdowns, spare
-  blocks) is read from the internal NVMe drive. USB enclosures and network shares do not expose
-  SMART, so they show capacity and activity instead.
+  blocks) is read from **every NVMe-SMART-capable disk** — the internal NVMe SSD and Thunderbolt /
+  PCIe NVMe enclosures. The boot disk keeps the big health block; other NVMe disks show their health
+  in the Disk I/O row and in the tooltip, and `--ssd` lists all of them.
+- **USB enclosures do not expose SMART on macOS.** The USB mass-storage driver does not forward
+  ATA / NVMe SMART commands, `SCSITaskUserClient` is not published for mass-storage devices
+  (`ioreg -l | grep -c 'SCSITaskUserClient GUID'` → 0), and `smartctl -d sat|snt|ata` fails with
+  “Operation not supported by device”; `diskutil` also reports “SMART Status: Not Supported”.
+  Reading USB SMART needs a kernel extension (SAT SMART Driver, Reduced Security) or a DriverKit
+  extension (e.g. USBSmart, paid Developer ID + user driver approval, replaces Apple's USB disk
+  driver for matched bridges) — neither fits an ad-hoc, no-root menu-bar app. Network shares have no
+  SMART at all. The app says so explicitly: the Storage card notes “USB disks do not expose SMART
+  (Thunderbolt NVMe does)”, tooltips and `--disk` print `SMART unavailable (bridge does not expose
+  it)`.
 - The **main window → Storage** card lists the volumes and per-disk I/O; the **panel → Hardware &
   system** card shows the boot volume plus compact `External` / `Network` rows whenever such volumes
   exist. The panel measures its real content height, so it grows when a USB disk or network share is
@@ -265,7 +276,7 @@ Self-checks:
 dist/WattMeter.app/Contents/MacOS/WattMeter --selftest   # sample for 3.5 s and print
 dist/WattMeter.app/Contents/MacOS/WattMeter --diag       # verify the status item exists
 dist/WattMeter.app/Contents/MacOS/WattMeter --system     # chip / OS / uptime, memory, network
-dist/WattMeter.app/Contents/MacOS/WattMeter --ssd        # SSD SMART: health, lifetime read/write
+dist/WattMeter.app/Contents/MacOS/WattMeter --ssd        # SMART for every NVMe-SMART-capable disk (quit the menu-bar app first)
 dist/WattMeter.app/Contents/MacOS/WattMeter --disk       # every physical disk + every mounted volume (USB / network included)
 dist/WattMeter.app/Contents/MacOS/WattMeter --battery    # battery machine diagnostic (+ capacity / cycles)
 dist/WattMeter.app/Contents/MacOS/WattMeter --panel-test # show the real popover, collapse/expand it, print sizes
@@ -274,6 +285,10 @@ dist/WattMeter.app/Contents/MacOS/WattMeter --login-item enable   # register (di
 ```
 
 The snapshot helper also takes `--lang zh|en`, `--state charging|battery|hybrid|ac|nochip|desktop|internal`,
+
+> The NVMe SMART user client is exclusive: while the menu-bar app is running it holds the interface, so
+> `--ssd` / `--disk` from a second process cannot read SMART (they print a hint). Quit the menu-bar app
+> first; the app itself retries opening the interface every 10 s if another SMART tool was holding it.
 `--collapsed` (panel only), `--view dashboard|main|flow|about` and `--scale`.
 
 The DMG (created by `scripts/package-dmg.sh`) contains `WattMeter.app`, an `Applications` shortcut and an English install note (`INSTALL.txt`) with a short 简体中文 section: open it, drag the app to Applications, eject.
@@ -356,7 +371,7 @@ If `PSTR` / `PDTR` are missing on your model, the app falls back to `PowerTeleme
    CPU/DRAM counters (they stay at 0 unless an entitled sampler runs), so on macOS 27 those values
    may show “—”; macOS 26 and older work normally. GPU counters keep working.
 7. Temperature keys differ between models. The app discovers `Tp*` / `Tg*` / `TH0*` keys by enumerating SMC at launch, but some Macs simply do not expose a GPU or battery sensor (desktop Macs have no battery); those rows then show “—”.
-8. **External / network storage** is listed per mounted volume. USB bridges usually do not expose SMART (only the internal NVMe does), network shares show capacity / usage only (their traffic is in the Network card), and volumes are refreshed every 2 s in the background — an offline share keeps its last reading instead of blocking sampling. Unmounted external disks are not listed.
+8. **External / network storage** is listed per mounted volume. **SMART is available for NVMe-SMART-capable disks only** (internal NVMe + Thunderbolt / PCIe NVMe); USB bridges do not expose SMART on macOS without a kext or DriverKit extension, and network shares have none — those show capacity and live read/write instead. Network shares show capacity / usage only (their traffic is in the Network card), and volumes are refreshed every 2 s in the background — an offline share keeps its last reading instead of blocking sampling. Unmounted external disks are not listed.
 
 ---
 

@@ -58,8 +58,16 @@
   （如 `smb://192.168.100.2/mydata`）。
 - **物理磁盘**：BSD 名、型号、互联方式（`Apple Fabric` / `USB` / `Thunderbolt`）、容量，以及每块盘各自的
   读写速率（`disk0 · Apple Fabric`、`disk4 · USB`…）。
-- **SSD SMART**（健康度、累计读写、通电小时、上电次数、异常断电、备用块）来自内置 NVMe；USB 硬盘盒与网络共享
-  不提供 SMART，只显示容量与活动。
+- **SSD SMART**（健康度、累计读写、通电小时、上电次数、异常断电、备用块）会从**所有支持 NVMe SMART 的盘**读取：
+  内置 NVMe 与 Thunderbolt / PCIe NVMe 外接盒。启动盘仍显示大号健康度区块；其他 NVMe 盘在「磁盘读写」
+  行内与 tooltip 显示健康度，`--ssd` 会列出全部。
+- **USB 硬盘盒在 macOS 上不提供 SMART**：USB 大容量存储驱动不透传 ATA / NVMe SMART 命令，
+  `SCSITaskUserClient` 对普通磁盘不发布（`ioreg -l | grep -c 'SCSITaskUserClient GUID'` → 0），
+  `smartctl -d sat|snt|ata` 均失败（“Operation not supported by device”），`diskutil` 也显示
+  “SMART Status: Not Supported”。想读 USB SMART 需要内核扩展（SAT SMART Driver，需降低安全性）或
+  DriverKit 扩展（如 USBSmart，需付费 Developer ID 与用户驱动授权，并接管匹配的 USB 盘驱动）——
+  都不适合免 root、ad-hoc 的菜单栏小工具；网络共享则根本没有 SMART。界面会明确说明：存储卡底部
+  标注「USB 盘不提供 SMART（Thunderbolt NVMe 可读）」，tooltip 与 `--disk` 输出「SMART 不可用（桥接芯片不透传）」。
 - **主窗口 → 存储**卡片列出卷与每块盘的读写；**面板 → 硬件与系统**在存在外接 / 网络卷时显示紧凑的
   `外接` / `网络` 行。面板高度按内容实测：两块 USB 盘 + 一个 SMB 共享时 931 pt，只有启动卷时 904 pt，
   收起后 600 pt。
@@ -255,7 +263,7 @@ python3 scripts/check-l10n.py      # 检查每个 L("…") 都有英文翻译
 dist/WattMeter.app/Contents/MacOS/WattMeter --selftest   # 采样 3.5 秒并打印
 dist/WattMeter.app/Contents/MacOS/WattMeter --diag       # 检查状态项是否创建成功
 dist/WattMeter.app/Contents/MacOS/WattMeter --system     # 芯片 / 系统 / 运行时间、内存、网络
-dist/WattMeter.app/Contents/MacOS/WattMeter --ssd        # SSD SMART：健康度、累计读写
+dist/WattMeter.app/Contents/MacOS/WattMeter --ssd        # 所有支持 NVMe SMART 的盘（先退出菜单栏 App）
 dist/WattMeter.app/Contents/MacOS/WattMeter --disk       # 每块物理盘 + 每个挂载卷（含 USB / 网络）
 dist/WattMeter.app/Contents/MacOS/WattMeter --battery    # 电池机型诊断（含容量 / 循环）
 dist/WattMeter.app/Contents/MacOS/WattMeter --panel-test # 真实弹出面板并折叠 / 展开，打印尺寸
@@ -344,7 +352,7 @@ git push origin v<版本>
 6. 子系统功率来自私有 IOReport：macOS 27 会门控 Energy Model 的 CPU/DRAM 计数器（读数恒为 0），
    因此这些值可能显示「—」；macOS 26 及更早版本正常，GPU 计数器不受影响。
 7. 温度键随机型不同。应用会在启动时枚举 SMC 自动发现 `Tp*` / `Tg*` / `TH0*`，但部分 Mac 本身就没有 GPU 或电池传感器（台式机没有电池），这些行显示「—」。
-8. **外接 / 网络存储**按已挂载卷列出：USB 硬盘盒通常不提供 SMART（只有内置 NVMe 可读）；网络共享只显示容量与使用率（流量在「网络」卡片里）；卷每 2 秒在后台刷新，共享离线时保留上次读数、不阻塞采样；没有挂载卷的外接盘不会列出。
+8. **外接 / 网络存储**按已挂载卷列出：**SMART 只对支持 NVMe SMART 的盘可用**（内置 NVMe + Thunderbolt / PCIe NVMe）；USB 硬盘盒在 macOS 上需要 kext 或 DriverKit 扩展才能读 SMART，网络共享没有 SMART —— 它们只显示容量与实时读写；网络共享只显示容量与使用率（流量在「网络」卡片里）；卷每 2 秒在后台刷新，共享离线时保留上次读数、不阻塞采样；没有挂载卷的外接盘不会列出。
 
 ---
 

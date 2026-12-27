@@ -40,10 +40,16 @@ public enum Diagnostics {
         var lines: [String] = ["== 存储诊断（物理磁盘 / 挂载卷，1 秒窗口） =="]
         lines.append("物理磁盘: \(r.physicalDisks.count) 块   读取合计: \(r.diskReadText)   写入合计: \(r.diskWriteText)")
         for disk in r.physicalDisks {
-            lines.append("  \(disk.bsdName)  \(disk.displayModel)"
-                         + "  \(disk.interconnect ?? "—")  \(disk.isExternal ? "外接" : "内置")"
-                         + "  \(disk.sizeText)"
-                         + "  读 \(disk.readText) / 写 \(disk.writeText)")
+            var row = "  \(disk.bsdName)  \(disk.displayModel)"
+                + "  \(disk.interconnect ?? "—")  \(disk.isExternal ? "外接" : "内置")"
+                + "  \(disk.sizeText)"
+                + "  读 \(disk.readText) / 写 \(disk.writeText)"
+            if disk.smartAvailable {
+                row += "  SMART \(disk.smartHealthText)"
+            } else if disk.isExternal {
+                row += "  SMART 不可用（桥接芯片不透传）"
+            }
+            lines.append(row)
         }
         lines.append("挂载卷: \(r.storageVolumes.count) 个")
         for volume in r.storageVolumes {
@@ -59,6 +65,9 @@ public enum Diagnostics {
         }
         if r.physicalDisks.isEmpty {
             lines.append("提示: 读不到 IOBlockStorageDriver.Statistics，可能被系统限制。")
+        }
+        if !r.physicalDisks.isEmpty, !r.physicalDisks.contains(where: { $0.smartAvailable }) {
+            lines.append("提示: 所有磁盘都没读到 NVMe SMART —— 若菜单栏 WattMeter 正在运行会占用该接口（退出后重试）；USB 盘本身不提供 SMART。")
         }
         return lines.joined(separator: "\n")
     }
@@ -101,19 +110,24 @@ public enum Diagnostics {
         let reader = PowerReader()
         guard let r = reader.read() else { return "读取失败：没有可用数据" }
         var lines: [String] = ["== SSD SMART（NVMe log page 0x02，无需 root） =="]
-        guard r.hasSSDSmart else {
-            lines.append("读不到 NVMe SMART —— 可能不是 NVMe 内置盘（SATA / 外接盘），或系统不允许加载 NVMeSMARTLib。")
+        let smartDisks = r.physicalDisks.filter { $0.smartAvailable }
+        guard !smartDisks.isEmpty else {
+            lines.append("读不到 NVMe SMART —— 可能不是 NVMe 盘，或系统不允许加载 NVMeSMARTLib。")
+            lines.append("提示: USB 硬盘盒不透传 SMART，macOS 用户态读不到；Thunderbolt / PCIe 直连 NVMe 可以读。")
+            lines.append("提示: 如果菜单栏里的 WattMeter 正在运行，它会占用 NVMe SMART 接口；退出 App 后再运行本命令。")
             return lines.joined(separator: "\n")
         }
-        lines.append("型号: \(r.ssdModel ?? "—")")
-        lines.append("健康度: \(r.ssdHealthText)（寿命已用 \(r.ssdPercentUsed.map { String(format: "%.0f%%", $0) } ?? "—")）")
-        lines.append("出厂以来总读取: \(r.ssdReadTotalText)   总写入: \(r.ssdWriteTotalText)")
-        lines.append("可用备用: \(r.ssdSpareText)"
-                     + (r.ssdSpareThreshold.map { String(format: "（阈值 %.0f%%）", $0) } ?? "")
-                     + "   温度: \(r.ssdNvmeTempC.map { String(format: "%.0f°C", $0) } ?? "—")")
-        lines.append("通电: \(r.ssdPowerOnHoursText) 小时"
-                     + " · 上电 \(r.ssdPowerCycles.map(String.init) ?? "—") 次"
-                     + " · 异常断电 \(r.ssdUnsafeShutdowns.map(String.init) ?? "—") 次")
+        for disk in smartDisks {
+            lines.append("-- \(disk.bsdName)  \(disk.displayModel)  \(disk.interconnect ?? "—")"
+                         + "  \(disk.isExternal ? "外接" : "内置")")
+            lines.append("健康度: \(disk.smartHealthText)（寿命已用 \(String(format: "%.0f%%", disk.smartPercentUsed ?? 0))）")
+            lines.append("出厂以来总读取: \(disk.smartReadText)   总写入: \(disk.smartWriteText)")
+            lines.append("可用备用: \(String(format: "%.0f%%", disk.smartAvailableSpare ?? 0))"
+                         + "   温度: \(disk.smartNvmeTempC.map { String(format: "%.0f°C", $0) } ?? "—")")
+            lines.append("通电: \(String(format: "%.0f", disk.smartPowerOnHours ?? 0)) 小时"
+                         + " · 上电 \(disk.smartPowerCycles.map(String.init) ?? "—") 次"
+                         + " · 异常断电 \(disk.smartUnsafeShutdowns.map(String.init) ?? "—") 次")
+        }
         return lines.joined(separator: "\n")
     }
 

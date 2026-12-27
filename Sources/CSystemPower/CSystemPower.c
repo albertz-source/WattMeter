@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <dlfcn.h>
+#include <time.h>
 
 /* ------------------------------------------------------------------ */
 /* AppleSMC                                                            */
@@ -125,12 +126,14 @@ struct SPReader {
     char fanMaxKeys[4][5];     /* F?Mx */
     int  fanMaxCount;
     SPIOReport io;
-    /* NVMe SMART 插件接口（懒加载；失败后不再重试） */
-    void *nvmeSmartInterface;
-    void *nvmePluginInterface;
+    /* NVMe SMART 插件接口（懒加载；失败后不再重试）。支持多块：内置 + Thunderbolt / PCIe NVMe */
+    void *nvmeSmartIfaces[SP_MAX_DISKS];
+    void *nvmeSmartPlugins[SP_MAX_DISKS];
+    char  nvmeSmartBSD[SP_MAX_DISKS][16];
+    char  nvmeSmartModels[SP_MAX_DISKS][64];
+    int   nvmeSmartCount;
     int   nvmeSmartTried;
-    int   nvmeSmartReady;
-    char  nvmeModel[64];
+    time_t nvmeSmartLastTry;
 };
 
 static kern_return_t smc_call(io_connect_t conn, SMCKeyData *in, SMCKeyData *out) {
@@ -756,76 +759,100 @@ static unsigned long long nvme_le128(const unsigned char *p) {
     return v;
 }
 
-/* 根卷所在的物理盘 BSD 名（disk0 / disk3 …） */
-static void root_disk_bsd_name(char *out, size_t len) {
-    snprintf(out, len, "disk0");
-    struct statfs fs;
-    if (statfs("/", &fs) != 0) return;
-    const char *p = strstr(fs.f_mntfromname, "disk");
-    if (!p) return;
-    size_t i = 0;
-    while (p[i] && i + 1 < len && (p[i] != 's' || i == 0)) {
-        out[i] = p[i];
-        i++;
-    }
-    out[i] = '\0';
-    if (i < 5) snprintf(out, len, "disk0");
-}
-
-static int entry_has_nvme_smart(io_registry_entry_t svc) {
-    CFTypeRef v = IORegistryEntryCreateCFProperty(svc, CFSTR("NVMe SMART Capable"),
-                                                  kCFAllocatorDefault, 0);
-    int ok = v != NULL;
-    if (v) CFRelease(v);
-    return ok;
-}
-
-/* 从根卷 IOMedia 向上找到带 "NVMe SMART Capable" 的节点 */
-static io_service_t find_nvme_smart_service(void) {
-    char bsd[32];
-    root_disk_bsd_name(bsd, sizeof bsd);
-
-    CFMutableDictionaryRef matcher = IOBSDNameMatching(kIOMainPortDefault, 0, bsd);
-    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, matcher);
-    if (!svc && strcmp(bsd, "disk0") != 0) {
-        matcher = IOBSDNameMatching(kIOMainPortDefault, 0, "disk0");
-        svc = IOServiceGetMatchingService(kIOMainPortDefault, matcher);
-    }
-    if (!svc) return 0;
-
-    while (svc) {
-        if (entry_has_nvme_smart(svc)) return svc;
-        io_service_t parent = 0;
-        if (IORegistryEntryGetParentEntry(svc, kIOServicePlane, &parent) != KERN_SUCCESS) {
-            IOObjectRelease(svc);
-            return 0;
+/* 从 IOBlockStorageDevice 找到整盘 IOMedia 的 BSD 名（disk0 / disk5 …） */
+static int nvme_smart_device_bsd(io_service_t dev, char *out, size_t len) {
+    if (!out || len < 8) return 0;
+    out[0] = '\0';
+    io_iterator_t drivers = 0;
+    if (IORegistryEntryGetChildIterator(dev, kIOServicePlane, &drivers) != KERN_SUCCESS) return 0;
+    io_registry_entry_t driver = 0;
+    int found = 0;
+    while ((driver = IOIteratorNext(drivers))) {
+        io_name_t cls;
+        IOObjectGetClass(driver, cls);
+        if (strcmp(cls, "IOBlockStorageDriver") == 0) {
+            io_iterator_t mediaIter = 0;
+            if (IORegistryEntryGetChildIterator(driver, kIOServicePlane, &mediaIter) == KERN_SUCCESS) {
+                io_registry_entry_t media = 0;
+                while ((media = IOIteratorNext(mediaIter))) {
+                    CFTypeRef whole = IORegistryEntryCreateCFProperty(media, CFSTR("Whole"),
+                                                                      kCFAllocatorDefault, 0);
+                    int isWhole = whole && CFGetTypeID(whole) == CFBooleanGetTypeID() &&
+                                  CFBooleanGetValue((CFBooleanRef)whole);
+                    if (whole) CFRelease(whole);
+                    if (isWhole) {
+                        CFTypeRef bsd = IORegistryEntryCreateCFProperty(media, CFSTR("BSD Name"),
+                                                                        kCFAllocatorDefault, 0);
+                        if (bsd && CFGetTypeID(bsd) == CFStringGetTypeID()) {
+                            CFStringGetCString((CFStringRef)bsd, out, (CFIndex)len,
+                                               kCFStringEncodingUTF8);
+                            found = 1;
+                        }
+                        if (bsd) CFRelease(bsd);
+                    }
+                    IOObjectRelease(media);
+                    if (found) break;
+                }
+                IOObjectRelease(mediaIter);
+            }
         }
-        IOObjectRelease(svc);
-        svc = parent;
+        IOObjectRelease(driver);
+        if (found) break;
     }
-    return 0;
+    IOObjectRelease(drivers);
+    return found;
 }
 
-static int nvme_smart_open(SPReader *reader) {
-    if (reader->nvmeSmartTried) return reader->nvmeSmartReady;
+/* 打开所有支持 NVMe SMART 的物理盘（内置 + Thunderbolt / PCIe 直连 NVMe）。
+   USB 硬盘盒不会出现在这里：USB 桥不透传 NVMe 命令，macOS 也不提供用户态 SCSI 透传。 */
+static void nvme_smart_open_all(SPReader *reader) {
+    if (reader->nvmeSmartCount > 0) return;
+    /* 没打开成功（例如启动时被别的 SMART 工具占用）时 10 秒后重试，而不是永远放弃 */
+    time_t now = time(NULL);
+    if (reader->nvmeSmartTried && now - reader->nvmeSmartLastTry < 10) return;
     reader->nvmeSmartTried = 1;
+    reader->nvmeSmartLastTry = now;
 
-    io_service_t svc = find_nvme_smart_service();
-    if (!svc) return 0;
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault,
+                                     IOServiceMatching("IOBlockStorageDevice"), &iter) != KERN_SUCCESS) {
+        return;
+    }
+    io_service_t svc = 0;
+    while ((svc = IOIteratorNext(iter))) {
+        CFTypeRef capable = IORegistryEntryCreateCFProperty(svc, CFSTR("NVMe SMART Capable"),
+                                                            kCFAllocatorDefault, 0);
+        int ok = capable && CFGetTypeID(capable) == CFBooleanGetTypeID() &&
+                 CFBooleanGetValue((CFBooleanRef)capable);
+        if (capable) CFRelease(capable);
+        if (!ok) { IOObjectRelease(svc); continue; }
+        if (reader->nvmeSmartCount >= SP_MAX_DISKS) { IOObjectRelease(svc); continue; }
 
-    /* 机型名（诊断用）：属性通常在控制器节点上，向上找几层 */
-    {
+        char bsd[16] = {0};
+        if (!nvme_smart_device_bsd(svc, bsd, sizeof bsd)) {
+            IOObjectRelease(svc);
+            continue;
+        }
+
+        int duplicate = 0;
+        for (int i = 0; i < reader->nvmeSmartCount; i++) {
+            if (strcmp(reader->nvmeSmartBSD[i], bsd) == 0) { duplicate = 1; break; }
+        }
+        if (duplicate) { IOObjectRelease(svc); continue; }
+
+        /* 型号：属性通常在控制器 / 设备节点上，向上找几层 */
+        char model[64] = {0};
         io_registry_entry_t node = svc;
         IOObjectRetain(node);
-        for (int depth = 0; depth < 6 && node; depth++) {
-            CFTypeRef model = IORegistryEntryCreateCFProperty(node, CFSTR("Model Number"),
-                                                             kCFAllocatorDefault, 0);
-            if (model) {
-                if (CFGetTypeID(model) == CFStringGetTypeID()) {
-                    CFStringGetCString((CFStringRef)model, reader->nvmeModel,
-                                       sizeof reader->nvmeModel, kCFStringEncodingUTF8);
+        for (int depth = 0; depth < 7 && node; depth++) {
+            CFTypeRef modelRef = IORegistryEntryCreateCFProperty(node, CFSTR("Model Number"),
+                                                                 kCFAllocatorDefault, 0);
+            if (modelRef) {
+                if (CFGetTypeID(modelRef) == CFStringGetTypeID()) {
+                    CFStringGetCString((CFStringRef)modelRef, model, sizeof model,
+                                       kCFStringEncodingUTF8);
                 }
-                CFRelease(model);
+                CFRelease(modelRef);
                 break;
             }
             io_registry_entry_t parent = 0;
@@ -836,71 +863,110 @@ static int nvme_smart_open(SPReader *reader) {
             node = parent;
         }
         if (node) IOObjectRelease(node);
-    }
 
-    IOCFPlugInInterface **plugin = NULL;
-    SInt32 score = 0;
-    if (IOCreatePlugInInterfaceForService(svc, nvme_smart_type_id(), kIOCFPlugInInterfaceID,
-                                          &plugin, &score) != kIOReturnSuccess || !plugin) {
+        IOCFPlugInInterface **plugin = NULL;
+        SInt32 score = 0;
+        if (IOCreatePlugInInterfaceForService(svc, nvme_smart_type_id(), kIOCFPlugInInterfaceID,
+                                              &plugin, &score) != kIOReturnSuccess || !plugin) {
+            IOObjectRelease(svc);
+            continue;
+        }
+        IONVMeSMARTInterface **iface = NULL;
+        if ((*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(nvme_smart_interface_id()),
+                                      (LPVOID *)&iface) == S_OK && iface) {
+            int index = reader->nvmeSmartCount;
+            reader->nvmeSmartIfaces[index] = iface;
+            reader->nvmeSmartPlugins[index] = plugin;
+            snprintf(reader->nvmeSmartBSD[index], sizeof reader->nvmeSmartBSD[index], "%s", bsd);
+            snprintf(reader->nvmeSmartModels[index], sizeof reader->nvmeSmartModels[index], "%s", model);
+            reader->nvmeSmartCount++;
+        } else {
+            IODestroyPlugInInterface(plugin);
+        }
         IOObjectRelease(svc);
-        return 0;
     }
-    IOObjectRelease(svc);
-
-    IONVMeSMARTInterface **iface = NULL;
-    if ((*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(nvme_smart_interface_id()),
-                                  (LPVOID *)&iface) != S_OK || !iface) {
-        IODestroyPlugInInterface(plugin);
-        return 0;
-    }
-
-    reader->nvmeSmartInterface = iface;
-    reader->nvmePluginInterface = plugin;
-    reader->nvmeSmartReady = 1;
-    return 1;
+    IOObjectRelease(iter);
 }
 
 static void nvme_smart_close(SPReader *reader) {
-    IONVMeSMARTInterface **iface = (IONVMeSMARTInterface **)reader->nvmeSmartInterface;
-    if (iface) {
-        (*iface)->Release(iface);
-        reader->nvmeSmartInterface = NULL;
+    for (int i = 0; i < reader->nvmeSmartCount; i++) {
+        IONVMeSMARTInterface **iface = (IONVMeSMARTInterface **)reader->nvmeSmartIfaces[i];
+        if (iface) {
+            (*iface)->Release(iface);
+            reader->nvmeSmartIfaces[i] = NULL;
+        }
+        IOCFPlugInInterface **plugin = (IOCFPlugInInterface **)reader->nvmeSmartPlugins[i];
+        if (plugin) {
+            IODestroyPlugInInterface(plugin);
+            reader->nvmeSmartPlugins[i] = NULL;
+        }
     }
-    IOCFPlugInInterface **plugin = (IOCFPlugInInterface **)reader->nvmePluginInterface;
-    if (plugin) {
-        IODestroyPlugInInterface(plugin);
-        reader->nvmePluginInterface = NULL;
-    }
-    reader->nvmeSmartReady = 0;
+    reader->nvmeSmartCount = 0;
 }
 
 static void read_nvme_smart(SPReader *reader, SPReading *r) {
-    if (!nvme_smart_open(reader)) return;
-    IONVMeSMARTInterface **iface = (IONVMeSMARTInterface **)reader->nvmeSmartInterface;
-    if (!iface) return;
+    nvme_smart_open_all(reader);
+    if (reader->nvmeSmartCount == 0) return;
 
-    unsigned char log[512];
-    memset(log, 0, sizeof log);
-    if ((*iface)->GetLogPage(iface, log, 0x02, 512 / 4 - 1) != kIOReturnSuccess) {
-        nvme_smart_close(reader);
-        return;
+    /* 写入旧 ssd* 字段的「启动盘」：按根卷挂载设备解析出物理盘 */
+    char bootBSD[16] = {0};
+    struct statfs rootfs;
+    if (statfs("/", &rootfs) == 0) {
+        sp_resolve_physical_disk(rootfs.f_mntfromname, bootBSD, sizeof bootBSD);
     }
+    int bootAssigned = 0;
 
-    r->ssdSmartAvailable = 1;
-    snprintf(r->ssdModel, sizeof r->ssdModel, "%s", reader->nvmeModel);
-    r->ssdCriticalWarning = log[0];
-    r->ssdNvmeTempC = (double)((unsigned)log[1] | ((unsigned)log[2] << 8)) - 273.15;
-    r->ssdAvailableSpare = log[3];
-    r->ssdSpareThreshold = log[4];
-    r->ssdPercentUsed = log[5];
+    for (int entry = 0; entry < reader->nvmeSmartCount; entry++) {
+        IONVMeSMARTInterface **iface = (IONVMeSMARTInterface **)reader->nvmeSmartIfaces[entry];
+        if (!iface) continue;
+        unsigned char log[512];
+        memset(log, 0, sizeof log);
+        if ((*iface)->GetLogPage(iface, log, 0x02, 512 / 4 - 1) != kIOReturnSuccess) continue;
 
-    double unitsRead = (double)nvme_le128(log + 32);
-    double unitsWritten = (double)nvme_le128(log + 48);
-    r->ssdReadBytes = unitsRead * 512000.0;    /* 1 unit = 1000 × 512 B */
-    r->ssdWriteBytes = unitsWritten * 512000.0;
-    r->ssdPowerCycles = (double)nvme_le128(log + 112);
-    r->ssdPowerOnHours = (double)nvme_le128(log + 128);
-    r->ssdUnsafeShutdowns = (double)nvme_le128(log + 144);
+        double percentUsed = (double)log[5];
+        double unitsRead = (double)nvme_le128(log + 32);
+        double unitsWritten = (double)nvme_le128(log + 48);
+        double readBytes = unitsRead * 512000.0;    /* 1 unit = 1000 × 512 B */
+        double writeBytes = unitsWritten * 512000.0;
+        double powerCycles = (double)nvme_le128(log + 112);
+        double powerOnHours = (double)nvme_le128(log + 128);
+        double unsafeShutdowns = (double)nvme_le128(log + 144);
+        double tempC = (double)((unsigned)log[1] | ((unsigned)log[2] << 8)) - 273.15;
+
+        /* 按 BSD 名写入对应物理盘（读不出来就是该盘不支持 / 被系统挡住） */
+        for (int i = 0; i < r->physicalDiskCount; i++) {
+            if (strcmp(r->diskBSD[i], reader->nvmeSmartBSD[entry]) != 0) continue;
+            r->diskSmartAvailable[i] = 1;
+            r->diskSmartPercentUsed[i] = percentUsed;
+            r->diskSmartReadBytes[i] = readBytes;
+            r->diskSmartWriteBytes[i] = writeBytes;
+            r->diskSmartPowerOnHours[i] = powerOnHours;
+            r->diskSmartPowerCycles[i] = powerCycles;
+            r->diskSmartUnsafeShutdowns[i] = unsafeShutdowns;
+            r->diskSmartAvailableSpare[i] = (double)log[3];
+            r->diskSmartNvmeTempC[i] = tempC;
+            break;
+        }
+
+        int isBoot = bootBSD[0] != '\0'
+            ? strcmp(reader->nvmeSmartBSD[entry], bootBSD) == 0
+            : (bootAssigned == 0);
+        if (isBoot) {
+            bootAssigned = 1;
+            r->ssdSmartAvailable = 1;
+            snprintf(r->ssdModel, sizeof r->ssdModel, "%s", reader->nvmeSmartModels[entry]);
+            r->ssdCriticalWarning = log[0];
+            r->ssdNvmeTempC = tempC;
+            r->ssdAvailableSpare = (double)log[3];
+            r->ssdSpareThreshold = (double)log[4];
+            r->ssdPercentUsed = percentUsed;
+            r->ssdReadBytes = readBytes;
+            r->ssdWriteBytes = writeBytes;
+            r->ssdPowerCycles = powerCycles;
+            r->ssdPowerOnHours = powerOnHours;
+            r->ssdUnsafeShutdowns = unsafeShutdowns;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */

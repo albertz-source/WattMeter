@@ -476,20 +476,35 @@ public struct MainWindowView: View {
                 if r.ssdReadBytesTotal != nil {
                     DetailRow(L("总读取量"), r.ssdReadTotalText, fontSize: 9)
                 }
-                if r.ssdPowerOnHours != nil {
-                    DetailRow(capFirst(L("通电")), r.ssdPowerOnHoursText + " h", fontSize: 9)
+                // 通电小时 · 上电次数 · 异常断电合并成一行，给外接盘提示腾出高度
+                if let uptime = ssdUptimeRowText(r) {
+                    DetailRow(capFirst(L("通电")), uptime, fontSize: 9)
                 }
-                if let cycles = r.ssdPowerCycles {
-                    DetailRow(capFirst(L("上电")), "\(cycles)", fontSize: 9)
-                }
-                if let unsafe = r.ssdUnsafeShutdowns {
-                    DetailRow(capFirst(L("异常断电")), "\(unsafe)", fontSize: 9)
-                }
-                if let spare = r.ssdAvailableSpare, spare.isFinite {
-                    DetailRow(capFirst(L("备用块")), String(format: "%.0f%%", spare), fontSize: 9)
+                if let spare = ssdSpareRowText(r) {
+                    DetailRow(capFirst(L("备用块")), spare, fontSize: 9)
                 }
             }
         }
+    }
+
+    /// SSD 卡片里的「通电 / 上电」合并行（异常断电并入备用块一行，避免英文换行）
+    private func ssdUptimeRowText(_ r: PowerReading) -> String? {
+        var parts: [String] = []
+        if r.ssdPowerOnHours != nil { parts.append(r.ssdPowerOnHoursText + " h") }
+        if let cycles = r.ssdPowerCycles { parts.append(localizedPowerOns(cycles)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// SSD 卡片里的「备用块 · 异常断电」合并行
+    private func ssdSpareRowText(_ r: PowerReading) -> String? {
+        var parts: [String] = []
+        if let spare = r.ssdAvailableSpare, spare.isFinite {
+            parts.append(String(format: "%.0f%%", spare))
+        }
+        if let unsafe = r.ssdUnsafeShutdowns {
+            parts.append(localizedUnsafeShutdowns(unsafe))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// 小标题 + 右侧摘要（卷 / 磁盘读写）
@@ -576,16 +591,25 @@ public struct MainWindowView: View {
 
     @ViewBuilder
     private func disksBlock(_ r: PowerReading) -> some View {
-        VStack(alignment: .leading, spacing: cardSpacing) {
+        let bootBSD = r.bootVolume?.deviceBSD
+        return VStack(alignment: .leading, spacing: cardSpacing) {
             sectionCaption(L("磁盘读写"), trailing: disksSummary(r))
             DetailGroup(spacing: rowSpacing) {
                 ForEach(r.physicalDisks) { disk in
-                    DetailRow(disk.shortName, diskRowText(disk),
+                    DetailRow(disk.shortName, diskRowText(disk, bootBSD: bootBSD),
                               icon: disk.isExternal ? "externaldrive" : "internaldrive",
                               iconTint: disk.isExternal ? Palette.amber : Palette.mint,
                               fontSize: 9)
-                        .help((disk.model ?? disk.bsdName) + " · " + disk.sizeText)
+                        .help(diskTooltip(disk))
                 }
+            }
+            // USB 桥不透传 SMART：明确说明，免得以为是漏读了
+            if r.physicalDisks.contains(where: { $0.isExternal && !$0.smartAvailable }) {
+                Text(L("USB 盘不提供 SMART（Thunderbolt NVMe 可读）"))
+                    .font(.system(size: 8))
+                    .foregroundStyle(Surface.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
     }
@@ -595,8 +619,29 @@ public struct MainWindowView: View {
         return "↓ " + r.diskReadText + " · ↑ " + r.diskWriteText
     }
 
-    private func diskRowText(_ disk: PhysicalDisk) -> String {
-        L("读取") + " " + disk.readText + " · " + L("写入") + " " + disk.writeText
+    private func diskRowText(_ disk: PhysicalDisk, bootBSD: String?) -> String {
+        var text = L("读取") + " " + disk.readText + " · " + L("写入") + " " + disk.writeText
+        // 启动盘的 SMART 已经在上面的 SSD 区块展示；其他 NVMe 盘（如 Thunderbolt 外接）在这里补健康度
+        if disk.bsdName != bootBSD, let health = disk.smartHealthPercent {
+            text += " · " + L("健康度") + " " + String(format: "%.0f%%", health)
+        }
+        return text
+    }
+
+    private func diskTooltip(_ disk: PhysicalDisk) -> String {
+        var parts: [String] = []
+        if let model = disk.model { parts.append(model) }
+        parts.append(disk.sizeText)
+        if let interconnect = disk.interconnect { parts.append(interconnect) }
+        if disk.smartAvailable {
+            parts.append("SMART " + disk.smartHealthText)
+            if disk.smartWriteBytesTotal != nil {
+                parts.append(L("总写入量") + " " + disk.smartWriteText)
+            }
+        } else if disk.isExternal {
+            parts.append(L("SMART 不可用（USB 桥不透传）"))
+        }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: - 状态

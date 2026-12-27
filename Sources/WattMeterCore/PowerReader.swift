@@ -283,6 +283,15 @@ public final class PowerReader {
             let sizes = Self.doubleArray(raw.diskSizeBytes, count: maxDisks)
             let reads = Self.doubleArray(raw.diskReadBytesPerDisk, count: maxDisks)
             let writes = Self.doubleArray(raw.diskWriteBytesPerDisk, count: maxDisks)
+            let smartAvail = Self.intArray(raw.diskSmartAvailable, count: maxDisks)
+            let smartUsed = Self.doubleArray(raw.diskSmartPercentUsed, count: maxDisks)
+            let smartReads = Self.doubleArray(raw.diskSmartReadBytes, count: maxDisks)
+            let smartWrites = Self.doubleArray(raw.diskSmartWriteBytes, count: maxDisks)
+            let smartHours = Self.doubleArray(raw.diskSmartPowerOnHours, count: maxDisks)
+            let smartCycles = Self.doubleArray(raw.diskSmartPowerCycles, count: maxDisks)
+            let smartUnsafe = Self.doubleArray(raw.diskSmartUnsafeShutdowns, count: maxDisks)
+            let smartSpare = Self.doubleArray(raw.diskSmartAvailableSpare, count: maxDisks)
+            let smartTemp = Self.doubleArray(raw.diskSmartNvmeTempC, count: maxDisks)
 
             var nextSamples: [String: (read: Double, write: Double, at: Date)] = [:]
             var sumRead = 0.0
@@ -317,7 +326,21 @@ public final class PowerReader {
                     readBytesPerSec: readRate,
                     writeBytesPerSec: writeRate,
                     readBytesTotal: readTotal > 0 ? readTotal : nil,
-                    writeBytesTotal: writeTotal > 0 ? writeTotal : nil
+                    writeBytesTotal: writeTotal > 0 ? writeTotal : nil,
+                    smartAvailable: smartAvail[index] != 0,
+                    smartPercentUsed: smartAvail[index] != 0 ? smartUsed[index] : nil,
+                    smartReadBytesTotal: smartAvail[index] != 0 && smartReads[index] > 0
+                        ? smartReads[index] : nil,
+                    smartWriteBytesTotal: smartAvail[index] != 0 && smartWrites[index] > 0
+                        ? smartWrites[index] : nil,
+                    smartPowerOnHours: smartAvail[index] != 0 && smartHours[index] > 0
+                        ? smartHours[index] : nil,
+                    smartPowerCycles: smartAvail[index] != 0 && smartCycles[index] > 0
+                        ? Int(smartCycles[index]) : nil,
+                    smartUnsafeShutdowns: smartAvail[index] != 0 ? Int(smartUnsafe[index]) : nil,
+                    smartAvailableSpare: smartAvail[index] != 0 ? smartSpare[index] : nil,
+                    smartNvmeTempC: smartAvail[index] != 0 && smartTemp[index] > -20 && smartTemp[index] < 120
+                        ? smartTemp[index] : nil
                 ))
             }
             lastDiskSamples = nextSamples
